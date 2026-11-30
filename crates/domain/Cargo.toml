@@ -1,0 +1,13 @@
+[package]
+name = "ros2studio_domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Pure computation: CDR codec, msg/srv parsing, time sync, TF math, query expressions, monitor rule evaluation"
+
+[dependencies]
+
+[lints]
+workspace = true

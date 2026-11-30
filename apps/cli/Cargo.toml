@@ -1,0 +1,26 @@
+[package]
+name = "ros2studio_cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "ROS2 Studio CLI: the same Core services without Qt (spec §13.5)"
+
+[[bin]]
+name = "ros2studio-cli"
+path = "src/main.rs"
+
+# Assembly point (spec §4.2): Port implementations are injected here.
+[dependencies]
+ros2studio_domain.workspace = true
+ros2studio_application.workspace = true
+ros2studio_agent_client.workspace = true
+ros2studio_foxglove_client.workspace = true
+ros2studio_fake_agent.workspace = true
+ros2studio_source_mcap.workspace = true
+ros2studio_source_rosbag2.workspace = true
+ros2studio_plugin_host.workspace = true
+
+[lints]
+workspace = true

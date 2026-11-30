@@ -1,0 +1,41 @@
+[package]
+name = "ros2studio_desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "ROS2 Studio desktop: Qt adapter layer (cxx-qt, forwarding only) + C++ Components + QML"
+build = "build.rs"
+
+[[bin]]
+name = "ros2studio"
+path = "src/main.rs"
+
+# Assembly point (spec §4.2): Port implementations are injected here.
+[dependencies]
+ros2studio_domain.workspace = true
+ros2studio_application.workspace = true
+ros2studio_agent_client.workspace = true
+ros2studio_foxglove_client.workspace = true
+ros2studio_fake_agent.workspace = true
+ros2studio_source_mcap.workspace = true
+ros2studio_source_rosbag2.workspace = true
+ros2studio_plugin_host.workspace = true
+# cxx-qt is not 1.0 yet: pin the minor version. Targets cxx-qt 0.10 + Qt 6.12 LTS.
+cxx = "1.0.95"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_full"] }
+
+[build-dependencies]
+cxx-qt-build = "0.10"
+
+# The workspace lints deny `unsafe_code`, which the cxx / cxx-qt bridges need,
+# so this crate keeps its own (otherwise identical) lint set.
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"

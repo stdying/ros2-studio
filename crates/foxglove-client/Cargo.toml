@@ -1,0 +1,15 @@
+[package]
+name = "ros2studio_foxglove_client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "RosLink implementation: foxglove.websocket.v1 compatibility connection"
+
+[dependencies]
+ros2studio_application.workspace = true
+ros2studio_domain.workspace = true
+
+[lints]
+workspace = true

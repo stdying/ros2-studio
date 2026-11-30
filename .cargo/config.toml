@@ -1,0 +1,3 @@
+[alias]
+# cargo xtask <command>; run `cargo xtask help` for the list
+xtask = "run --quiet --package xtask --"

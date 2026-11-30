@@ -1,0 +1,66 @@
+[workspace]
+resolver = "2"
+# Layering (spec §4.1, §4.2): apps/* -> application -> domain.
+# Port implementation crates depend only on application (Port traits) + domain and are
+# injected by apps/* at assembly time. No crate in this workspace may depend on ROS.
+members = [
+    "crates/domain",
+    "crates/application",
+    "crates/agent-client",
+    "crates/foxglove-client",
+    "crates/fake-agent",
+    "crates/source-mcap",
+    "crates/source-rosbag2",
+    "crates/plugin-host",
+    "apps/desktop-qt",
+    "apps/cli",
+    "xtask",
+]
+# Plain `cargo build` / `cargo test` must work on machines without Qt, so the desktop app
+# is excluded here; build it with `-p ros2studio_desktop` or `cargo xtask run`.
+default-members = [
+    "crates/domain",
+    "crates/application",
+    "crates/agent-client",
+    "crates/foxglove-client",
+    "crates/fake-agent",
+    "crates/source-mcap",
+    "crates/source-rosbag2",
+    "crates/plugin-host",
+    "apps/cli",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+license = "MIT"
+
+[workspace.dependencies]
+ros2studio_domain = { path = "crates/domain" }
+ros2studio_application = { path = "crates/application" }
+ros2studio_agent_client = { path = "crates/agent-client" }
+ros2studio_foxglove_client = { path = "crates/foxglove-client" }
+ros2studio_fake_agent = { path = "crates/fake-agent" }
+ros2studio_source_mcap = { path = "crates/source-mcap" }
+ros2studio_source_rosbag2 = { path = "crates/source-rosbag2" }
+ros2studio_plugin_host = { path = "crates/plugin-host" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Optimize the decoding-heavy domain crate in dev builds too (CDR decode is ~10x slower in debug).
+[profile.dev.package.ros2studio_domain]
+opt-level = 3

@@ -1,0 +1,15 @@
+[package]
+name = "ros2studio_source_rosbag2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "DataSource implementation: rosbag2 (MCAP storage; sqlite3 optional)"
+
+[dependencies]
+ros2studio_application.workspace = true
+ros2studio_domain.workspace = true
+
+[lints]
+workspace = true

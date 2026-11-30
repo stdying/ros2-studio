@@ -1,0 +1,15 @@
+[package]
+name = "ros2studio_source_mcap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "DataSource / RecordSink implementation: MCAP read and write"
+
+[dependencies]
+ros2studio_application.workspace = true
+ros2studio_domain.workspace = true
+
+[lints]
+workspace = true

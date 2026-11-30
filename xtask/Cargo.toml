@@ -1,0 +1,14 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Development, CI and packaging tasks: cargo xtask <command>"
+
+# Standard library only: builds without Qt, ROS or network access.
+[dependencies]
+
+[lints]
+workspace = true
