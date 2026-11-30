@@ -38,6 +38,7 @@ rust-version = "1.87"
 license = "MIT"
 
 [workspace.dependencies]
+# Workspace crates
 ros2studio_domain = { path = "crates/domain" }
 ros2studio_application = { path = "crates/application" }
 ros2studio_agent_client = { path = "crates/agent-client" }
@@ -46,6 +47,8 @@ ros2studio_fake_agent = { path = "crates/fake-agent" }
 ros2studio_source_mcap = { path = "crates/source-mcap" }
 ros2studio_source_rosbag2 = { path = "crates/source-rosbag2" }
 ros2studio_plugin_host = { path = "crates/plugin-host" }
+# Third-party crates (versions are pinned once here)
+serde_json = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

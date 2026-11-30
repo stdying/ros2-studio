@@ -7,8 +7,9 @@ license.workspace = true
 publish = false
 description = "Development, CI and packaging tasks: cargo xtask <command>"
 
-# Standard library only: builds without Qt, ROS or network access.
+# No Qt or ROS: builds on every CI runner.
 [dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

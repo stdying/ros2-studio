@@ -1,36 +1,201 @@
-//! `cargo xtask <command>` (spec §14.4). Skeleton only: commands are implemented in P0-02.
+//! Development and CI tasks (spec §14.4); needs neither Qt nor ROS.
+//!
+//! ```text
+//! cargo xtask doctor            check the toolchain
+//! cargo xtask check [--desktop] rustfmt + clippy -D warnings + dependency-direction check
+//! cargo xtask test              all tests that need neither Qt nor ROS
+//! cargo xtask proto | wit | plugins | run | dist | agent   (placeholders, see `help`)
+//! ```
 
+mod deps;
+mod error;
+mod metadata;
+mod qt;
+mod util;
+
+use std::env;
+use std::path::Path;
 use std::process::ExitCode;
 
-const COMMANDS: [(&str, &str); 9] = [
-    ("doctor", "check the toolchain (Rust, wasm32-wasip2, Qt >= 6.12, C++ compiler, ROS)"),
-    ("check", "rustfmt + clippy -D warnings + dependency-direction check"),
-    ("test", "all tests that need neither Qt nor ROS"),
-    ("proto", "generate and check the Agent protocol"),
-    ("wit", "generate and check WIT compatibility"),
-    ("plugins", "build the example plugins"),
-    ("run", "run the desktop app (needs Qt 6.12; QMAKE points to it)"),
-    ("agent", "build and test the Agent in a sourced ROS environment"),
-    ("dist", "package the desktop app"),
-];
+use error::Error;
+use metadata::Metadata;
+use util::{capture, cargo, probe, sh, version_triple, which};
 
-fn usage() -> String {
-    let mut s = String::from("USAGE:\n    cargo xtask <COMMAND>\n\nCOMMANDS (not implemented yet):\n");
-    for (name, help) in COMMANDS {
-        s.push_str(&format!("    {name:<8} {help}\n"));
-    }
-    s
-}
+/// The only package that needs Qt; everything else builds and tests without it.
+const DESKTOP_PACKAGE: &str = "ros2studio_desktop";
+/// Minimum supported Rust version (spec §14.4; `rust-version` in Cargo.toml).
+const MSRV: (u32, u32, u32) = (1, 87, 0);
+const WASM_TARGET: &str = "wasm32-wasip2";
+
+const USAGE: &str = "\
+USAGE:
+    cargo xtask <COMMAND>
+
+COMMANDS:
+    doctor            check Rust, wasm32-wasip2, Qt >= 6.12, C++ compiler, packaging tools, ROS
+    check [--desktop] rustfmt --check + clippy -D warnings + dependency-direction check
+                      (--desktop also lints the Qt desktop app; needs Qt 6.12)
+    test              all tests that need neither Qt nor ROS
+    proto             generate and check the Agent protocol        (not implemented yet: P0-04)
+    wit               generate and check WIT compatibility        (not implemented yet: P0-04)
+    plugins           build the example plugins                    (not implemented yet: P9-04)
+    run               run the desktop app                          (not implemented yet: P3-03)
+    agent             build and test the Agent with colcon         (not implemented yet: P2-01)
+    dist              package the desktop app                      (not implemented yet: P10-05)
+
+ENVIRONMENT:
+    QMAKE             qmake of the Qt to use (selects the Qt version)
+";
 
 fn main() -> ExitCode {
-    match std::env::args().nth(1).as_deref() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let rest = args.get(1..).unwrap_or_default();
+    let result = match args.first().map(String::as_str) {
         None | Some("help" | "-h" | "--help") => {
-            print!("{}", usage());
-            ExitCode::SUCCESS
+            print!("{USAGE}");
+            Ok(())
         }
-        Some(cmd) => {
-            eprintln!("error: `cargo xtask {cmd}` is not implemented yet\n\n{}", usage());
-            ExitCode::from(2)
+        Some("doctor") => no_args(rest).and_then(|()| doctor()),
+        Some("check") => check(rest),
+        Some("test") => no_args(rest).and_then(|()| test()),
+        Some("proto") => Err(Error::NotImplemented { command: "proto", task: "P0-04" }),
+        Some("wit") => Err(Error::NotImplemented { command: "wit", task: "P0-04" }),
+        Some("plugins") => Err(Error::NotImplemented { command: "plugins", task: "P9-04" }),
+        Some("run") => Err(Error::NotImplemented { command: "run", task: "P3-03" }),
+        Some("agent") => Err(Error::NotImplemented { command: "agent", task: "P2-01" }),
+        Some("dist") => Err(Error::NotImplemented { command: "dist", task: "P10-05" }),
+        Some(other) => Err(Error::Usage(other.to_string())),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("\nerror: {e}");
+            ExitCode::FAILURE
         }
+    }
+}
+
+fn no_args(rest: &[String]) -> Result<(), Error> {
+    match rest.first() {
+        Some(arg) => Err(Error::Usage(arg.clone())),
+        None => Ok(()),
+    }
+}
+
+// ============================================================================ check / test
+
+/// Runs `cargo metadata` and evaluates the dependency-direction rules (spec §4.3 rule 7).
+fn check_dependencies() -> Result<(), Error> {
+    println!("$ cargo metadata --format-version 1 --all-features  (dependency-direction check)");
+    let text = capture(cargo().args(["metadata", "--format-version", "1", "--all-features"]))?;
+    let violations = deps::check(&Metadata::parse(&text)?);
+    if violations.is_empty() {
+        println!("dependency directions OK");
+        Ok(())
+    } else {
+        Err(Error::DependencyRules(violations))
+    }
+}
+
+fn check(rest: &[String]) -> Result<(), Error> {
+    let mut desktop = false;
+    for a in rest {
+        match a.as_str() {
+            "--desktop" => desktop = true,
+            other => return Err(Error::Usage(other.to_string())),
+        }
+    }
+    check_dependencies()?;
+    sh(cargo().args(["fmt", "--all", "--check"]))?;
+    sh(cargo().args(["clippy", "--workspace", "--exclude", DESKTOP_PACKAGE, "--all-targets", "--", "-D", "warnings"]))?;
+    if desktop {
+        let qt = qt::require()?;
+        sh(cargo().args(["clippy", "-p", DESKTOP_PACKAGE, "--all-targets", "--", "-D", "warnings"]).env("QMAKE", &qt.qmake))?;
+    }
+    Ok(())
+}
+
+fn test() -> Result<(), Error> {
+    sh(cargo().args(["test", "--workspace", "--exclude", DESKTOP_PACKAGE]))
+}
+
+// ============================================================================ doctor
+
+fn mark(ok: bool) -> &'static str {
+    if ok {
+        "✔"
+    } else {
+        "✘"
+    }
+}
+
+/// Prints the state of every tool; fails only when the Rust toolchain itself is unusable,
+/// since Qt, packaging tools and ROS are each needed by only some commands.
+fn doctor() -> Result<(), Error> {
+    println!("ROS2 Studio {} — environment check\n", env!("CARGO_PKG_VERSION"));
+    let mut rust_ok = true;
+
+    let cargo_v = probe(Path::new("cargo"), &["--version"]);
+    println!("{} cargo        {}", mark(cargo_v.is_some()), cargo_v.as_deref().unwrap_or("not found"));
+    rust_ok &= cargo_v.is_some();
+
+    let rustc_v = probe(Path::new("rustc"), &["--version"]);
+    let rustc_ok = rustc_v.as_deref().and_then(version_triple).is_some_and(|v| v >= MSRV);
+    let hint = if rustc_ok { String::new() } else { format!("  <- needs {}.{}+", MSRV.0, MSRV.1) };
+    println!("{} rustc        {}{hint}", mark(rustc_ok), rustc_v.as_deref().unwrap_or("not found"));
+    rust_ok &= rustc_ok;
+
+    let wasm =
+        probe(Path::new("rustc"), &["--print", "sysroot"]).is_some_and(|s| Path::new(&s).join("lib/rustlib").join(WASM_TARGET).is_dir());
+    let wasm_hint = if wasm { "installed" } else { "missing (rustup target add wasm32-wasip2; needed for example plugins)" };
+    println!("{} {WASM_TARGET} {wasm_hint}", mark(wasm));
+    rust_ok &= wasm;
+
+    println!("\nDesktop app (cargo xtask run / dist, check --desktop):");
+    let qt = qt::find();
+    match &qt {
+        Ok(qt) => {
+            let good = qt.version_tuple() >= qt::MIN_QT;
+            let hint = if good { String::new() } else { format!("  <- needs {}.{}+", qt::MIN_QT.0, qt::MIN_QT.1) };
+            println!("{} Qt           {} ({}){hint}", mark(good), qt.version, qt.qmake.display());
+        }
+        Err(e) => println!("✘ Qt           {e}"),
+    }
+    let cxx = if cfg!(windows) { "cl" } else { "c++" };
+    let cc = which(cxx).or_else(|| which("clang++")).or_else(|| which("g++"));
+    println!("{} C++          {}", mark(cc.is_some()), cc.map_or_else(|| "no C++ compiler found".to_string(), |p| p.display().to_string()));
+    if cfg!(target_os = "windows") || cfg!(target_os = "macos") {
+        let name = if cfg!(windows) { "windeployqt" } else { "macdeployqt" };
+        let tool = qt.as_ref().ok().and_then(|q| q.tool(&[name, &format!("{name}6")]));
+        println!(
+            "{} {name:<12} {}",
+            mark(tool.is_some()),
+            tool.map_or_else(|| "not found (ships with Qt)".to_string(), |p| p.display().to_string())
+        );
+    } else {
+        let ld: Option<std::path::PathBuf> = env::var_os("LINUXDEPLOY").map(Into::into).or_else(|| which("linuxdeploy"));
+        match ld {
+            Some(p) => println!("✔ linuxdeploy  {}", p.display()),
+            None => println!("- linuxdeploy  not found (optional: without it dist produces a tar.gz instead of an AppImage)"),
+        }
+    }
+
+    println!("\nROS Agent (cargo xtask agent; Studio itself never needs ROS):");
+    match env::var("ROS_DISTRO") {
+        Ok(d) => println!("✔ ROS_DISTRO   {d}"),
+        Err(_) => println!("- ROS_DISTRO   not set (source /opt/ros/<distro>/setup.bash to build the Agent)"),
+    }
+    for tool in ["ros2", "colcon"] {
+        match which(tool) {
+            Some(p) => println!("✔ {tool:<12} {}", p.display()),
+            None => println!("- {tool:<12} not found"),
+        }
+    }
+
+    if rust_ok {
+        println!("\nRust toolchain OK: cargo xtask check / test need neither Qt nor ROS.");
+        Ok(())
+    } else {
+        Err(Error::ToolchainIncomplete)
     }
 }
