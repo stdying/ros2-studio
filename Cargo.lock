@@ -404,6 +404,7 @@ dependencies = [
 name = "ros2studio_desktop"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "cxx",
  "cxx-qt",
  "cxx-qt-build",
@@ -416,6 +417,7 @@ dependencies = [
  "ros2studio_plugin_host",
  "ros2studio_source_mcap",
  "ros2studio_source_rosbag2",
+ "serde_json",
 ]
 
 [[package]]

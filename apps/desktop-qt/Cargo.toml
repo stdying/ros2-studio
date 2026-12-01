@@ -25,10 +25,15 @@ ros2studio_plugin_host.workspace = true
 # cxx-qt is not 1.0 yet: pin the minor version. Targets cxx-qt 0.10 + Qt 6.12 LTS.
 cxx = "1.0.95"
 cxx-qt = "0.10"
-cxx-qt-lib = { version = "0.10", features = ["qt_full"] }
+# link_qt_object_files: a static Qt (cargo xtask prepare) lists resource object files in
+# its .prl files that must be linked too; a no-op with a shared Qt.
+cxx-qt-lib = { version = "0.10", features = ["qt_full", "link_qt_object_files"] }
 
 [build-dependencies]
-cxx-qt-build = "0.10"
+cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }
+# build_static_qt.rs: compiles the Q_IMPORT_PLUGIN list, reads qmlimportscanner output.
+cc = "1"
+serde_json.workspace = true
 
 # The workspace lints deny `unsafe_code`, which the cxx / cxx-qt bridges need,
 # so this crate keeps its own (otherwise identical) lint set.

@@ -1,0 +1,211 @@
+# CI per spec §14.5. The nightly job lives in nightly.yml.
+#
+#   logic  Linux / Windows / macOS, no Qt and no ROS: cargo xtask check + test
+#   agent  ROS official container, one target Distribution: colcon build + test of agent/
+#   app-*  Linux / macOS / Windows: build the desktop app against the static Qt of
+#          `cargo xtask prepare` (cached; a cache miss builds Qt, ~1 h)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Everything that needs neither Qt nor ROS. This job must never install either.
+  logic:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the toolchain, components and targets pinned in rust-toolchain.toml.
+      - name: Rust toolchain
+        shell: bash
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo xtask doctor
+      - run: cargo xtask check
+      - run: cargo xtask test
+
+  # The ROS Agent, built with colcon inside the official ROS container.
+  # Skeleton stage: agent/ is an empty ament_cmake package; P2-01 switches this to
+  # `cargo xtask agent` and adds rosdep, gRPC and the Agent tests.
+  agent:
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [jazzy]
+    runs-on: ubuntu-24.04
+    container: ros:${{ matrix.distro }}-ros-base
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: colcon build
+        run: |
+          source /opt/ros/${{ matrix.distro }}/setup.bash
+          colcon build --base-paths agent --event-handlers console_direct+
+      - name: colcon test
+        run: |
+          source /opt/ros/${{ matrix.distro }}/setup.bash
+          colcon test --base-paths agent --event-handlers console_direct+
+          colcon test-result --verbose
+
+  # The Qt desktop app, built like a release: against the Qt of `cargo xtask prepare`.
+  # The Qt install is cached under the key `--print-key` derives from the build recipe;
+  # it is saved right after a build, so a later failure does not lose it.
+  # Packaging (cargo xtask dist) and artifact upload come with P10-05.
+
+  # Linux: inside the Rocky Linux 8 build image (glibc 2.28), shared through GHCR.
+  app-linux:
+    needs: logic
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # Pushes are limited to main; PRs pull the image or build it locally.
+      ROS2STUDIO_DOCKER_PUSH: ${{ github.event_name == 'push' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build image registry
+        run: echo "ROS2STUDIO_DOCKER_REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      # Cargo state of the container: target/rocky8 and the container's CARGO_HOME.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target/rocky8"
+          cache-directories: ${{ runner.workspace }}/Libraries/.cargo-rocky8/registry
+      - name: Qt cache key
+        id: qt
+        run: |
+          echo "key=qt-${RUNNER_OS}-$(cargo xtask prepare --print-key)" >> "$GITHUB_OUTPUT"
+          echo "prefix=$(cargo xtask prepare --print-prefix)" >> "$GITHUB_OUTPUT"
+      - id: qt-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.qt.outputs.key }}
+          path: ${{ steps.qt.outputs.prefix }}
+      # Also pulls (or builds and, on main, pushes) the build image.
+      - name: Build Qt
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        run: cargo xtask prepare --docker
+      - if: steps.qt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.qt.outputs.key }}
+          path: ${{ steps.qt.outputs.prefix }}
+      - run: cargo xtask docker cargo xtask doctor
+      # Lints the desktop crate (and the rest of the workspace) against the static Qt.
+      - run: cargo xtask docker cargo xtask check --desktop
+      - run: cargo xtask docker cargo build -p ros2studio_desktop --locked
+
+  # macOS: one universal Qt (x86_64 + arm64, macOS 14.4+); the app is linked for both.
+  app-macos:
+    needs: logic
+    runs-on: macos-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Qt cache key
+        id: qt
+        run: |
+          echo "key=qt-${RUNNER_OS}-$(cargo xtask prepare --print-key)" >> "$GITHUB_OUTPUT"
+          echo "prefix=$(cargo xtask prepare --print-prefix)" >> "$GITHUB_OUTPUT"
+      - id: qt-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.qt.outputs.key }}
+          path: ${{ steps.qt.outputs.prefix }}
+      - name: Build Qt
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        run: |
+          command -v ninja || brew install ninja
+          cargo xtask prepare
+      - if: steps.qt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.qt.outputs.key }}
+          path: ${{ steps.qt.outputs.prefix }}
+      - name: Point QMAKE at the prepared Qt
+        run: echo "QMAKE=${{ steps.qt.outputs.prefix }}/bin/qmake" >> "$GITHUB_ENV"
+      - run: cargo xtask doctor
+      - run: cargo xtask check --desktop
+      - run: cargo build -p ros2studio_desktop --locked
+      - run: cargo build -p ros2studio_desktop --locked --target x86_64-apple-darwin
+
+  # Windows: x64 MSVC Qt with the static runtime (/MT), so Rust links with +crt-static.
+  app-windows:
+    needs: logic
+    runs-on: windows-latest
+    timeout-minutes: 240
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      # A short path: Qt's build tree is deep and MSVC's tools are limited to 260 characters.
+      ROS2STUDIO_LIBRARIES: C:\Libraries
+    # pwsh, not Git Bash: Git's /usr/bin/link.exe would shadow MSVC's linker.
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Qt cache key
+        id: qt
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $key = cargo xtask prepare --print-key
+          $prefix = cargo xtask prepare --print-prefix
+          "key=qt-$env:RUNNER_OS-$key" >> $env:GITHUB_OUTPUT
+          "prefix=$prefix" >> $env:GITHUB_OUTPUT
+      - id: qt-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.qt.outputs.key }}
+          path: ${{ steps.qt.outputs.prefix }}
+      # The x64 developer environment (cl, link, CMake, Ninja) Qt's configure needs.
+      - if: steps.qt-cache.outputs.cache-hit != 'true'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build Qt
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        run: cargo xtask prepare
+      - if: steps.qt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.qt.outputs.key }}
+          path: ${{ steps.qt.outputs.prefix }}
+      - name: Point QMAKE at the prepared Qt
+        run: '"QMAKE=${{ steps.qt.outputs.prefix }}\bin\qmake.exe" >> $env:GITHUB_ENV'
+      - run: cargo xtask doctor
+      - run: cargo xtask check --desktop
+      - run: cargo build -p ros2studio_desktop --locked

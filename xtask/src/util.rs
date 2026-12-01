@@ -74,6 +74,22 @@ pub(crate) fn exe(name: &str) -> String {
     }
 }
 
+/// Stable 64-bit FNV-1a hash as 16 hex digits (cache keys; `DefaultHasher` is not stable
+/// across Rust releases).
+pub(crate) fn fnv1a64(data: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in data {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// `fs` result with the path in the error.
+pub(crate) fn io<T>(path: &Path, r: std::io::Result<T>) -> Result<T, Error> {
+    r.map_err(|source| Error::Io { path: path.display().to_string(), source })
+}
+
 /// First `major.minor.patch` triple in `text` (e.g. from `rustc --version`).
 pub(crate) fn version_triple(text: &str) -> Option<(u32, u32, u32)> {
     text.split(|c: char| !(c.is_ascii_digit() || c == '.')).find_map(|word| {
@@ -95,5 +111,12 @@ mod tests {
         assert_eq!(version_triple("cargo 1.87.0-nightly"), Some((1, 87, 0)));
         assert_eq!(version_triple("6.12.0"), Some((6, 12, 0)));
         assert_eq!(version_triple("no version here 1.2"), None);
+    }
+
+    #[test]
+    fn fnv1a64_matches_reference_values() {
+        assert_eq!(fnv1a64(b""), "cbf29ce484222325");
+        assert_eq!(fnv1a64(b"a"), "af63dc4c8601ec8c");
+        assert_eq!(fnv1a64(b"foobar"), "85944171f73967e8");
     }
 }

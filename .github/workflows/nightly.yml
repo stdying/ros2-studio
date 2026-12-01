@@ -1,0 +1,19 @@
+# Nightly job per spec §14.5 (Linux, ROS + Qt): stress, long-running and weak-network tests.
+# Placeholder until P10-02 adds the shortened stress run.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 18 * * *" # 18:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Placeholder
+        run: echo "Nightly stress / long-run / weak-network tests are not implemented yet (task P10-02)."

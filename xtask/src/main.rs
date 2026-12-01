@@ -4,12 +4,16 @@
 //! cargo xtask doctor            check the toolchain
 //! cargo xtask check [--desktop] rustfmt + clippy -D warnings + dependency-direction check
 //! cargo xtask test              all tests that need neither Qt nor ROS
+//! cargo xtask prepare [--docker] build the static Qt for CI and releases
+//! cargo xtask docker [CMD...]   run a command in the Linux build image
 //! cargo xtask proto | wit | plugins | run | dist | agent   (placeholders, see `help`)
 //! ```
 
 mod deps;
+mod docker;
 mod error;
 mod metadata;
+mod prepare;
 mod qt;
 mod util;
 
@@ -36,6 +40,14 @@ COMMANDS:
     check [--desktop] rustfmt --check + clippy -D warnings + dependency-direction check
                       (--desktop also lints the Qt desktop app; needs Qt 6.12)
     test              all tests that need neither Qt nor ROS
+    prepare [--docker] [--print-key] [--print-prefix]
+                      build Qt 6.12.0 from the official sources (static) into
+                      ../Libraries; on Linux only inside the build image (--docker),
+                      on Windows in an x64 MSVC developer environment, on macOS as a
+                      universal x86_64 + arm64 build (macOS 14.4+);
+                      --print-key / --print-prefix print the cache key / install prefix
+    docker [CMD...]   run CMD (default: bash) in the Linux build image (Rocky Linux 8),
+                      e.g. `cargo xtask docker cargo build -p ros2studio_desktop`
     proto             generate and check the Agent protocol        (not implemented yet: P0-04)
     wit               generate and check WIT compatibility        (not implemented yet: P0-04)
     plugins           build the example plugins                    (not implemented yet: P9-04)
@@ -45,6 +57,11 @@ COMMANDS:
 
 ENVIRONMENT:
     QMAKE             qmake of the Qt to use (selects the Qt version)
+    ROS2STUDIO_LIBRARIES
+                      where `prepare` puts its builds (default: ../Libraries)
+    ROS2STUDIO_DOCKER_REGISTRY, ROS2STUDIO_DOCKER_PUSH
+                      registry to pull the build image from (e.g. ghcr.io/<owner>);
+                      PUSH=1 pushes an image built locally (CI)
 ";
 
 fn main() -> ExitCode {
@@ -58,6 +75,8 @@ fn main() -> ExitCode {
         Some("doctor") => no_args(rest).and_then(|()| doctor()),
         Some("check") => check(rest),
         Some("test") => no_args(rest).and_then(|()| test()),
+        Some("prepare") => prepare::run(rest),
+        Some("docker") => docker::run(rest),
         Some("proto") => Err(Error::NotImplemented { command: "proto", task: "P0-04" }),
         Some("wit") => Err(Error::NotImplemented { command: "wit", task: "P0-04" }),
         Some("plugins") => Err(Error::NotImplemented { command: "plugins", task: "P9-04" }),

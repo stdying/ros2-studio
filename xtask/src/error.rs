@@ -31,6 +31,10 @@ pub(crate) enum Error {
     QtTooOld { found: String, qmake: String, min: (u32, u32) },
     /// The dependency-direction rules (spec §4.3) are violated.
     DependencyRules(Vec<Violation>),
+    /// A file-system operation failed.
+    Io { path: String, source: io::Error },
+    /// The command must run in a specific build environment (e.g. the Linux build image).
+    BuildEnv(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -54,6 +58,8 @@ impl fmt::Display for Error {
                 }
                 Ok(())
             }
+            Error::Io { path, source } => write!(f, "{path}: {source}"),
+            Error::BuildEnv(hint) => write!(f, "{hint}"),
         }
     }
 }
