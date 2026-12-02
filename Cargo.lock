@@ -1222,6 +1222,9 @@ dependencies = [
 [[package]]
 name = "ros2studio_domain"
 version = "0.1.0"
+dependencies = [
+ "bytes",
+]
 
 [[package]]
 name = "ros2studio_fake_agent"

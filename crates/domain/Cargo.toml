@@ -8,6 +8,11 @@ publish = false
 description = "Pure computation: CDR codec, msg/srv parsing, time sync, TF math, query expressions, monitor rule evaluation"
 
 [dependencies]
+bytes.workspace = true
+
+[[bench]]
+name = "decode"
+harness = false
 
 [lints]
 workspace = true

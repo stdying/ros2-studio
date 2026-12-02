@@ -50,6 +50,8 @@ ros2studio_source_rosbag2 = { path = "crates/source-rosbag2" }
 ros2studio_plugin_host = { path = "crates/plugin-host" }
 # Third-party crates (versions are pinned once here)
 serde_json = "1"
+# Shared byte buffers: large CDR arrays are decoded as slices of the received buffer (spec §8.3).
+bytes = "1.12.2"
 # Agent protocol (spec §6.1): gRPC client code generated from contracts/proto; protoc comes
 # from protoc-bin-vendored, so neither builds nor CI install it.
 tonic = { version = "0.14.9", default-features = false }

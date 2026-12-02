@@ -4,10 +4,11 @@
 //! Each type is given as rosbag2 / MCAP would store it: its definition followed by every
 //! dependency after a `====` line and a `MSG: package/Type` header.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+mod support;
+
 use std::sync::Arc;
+
+use support::{definitions, full_text};
 
 use ros2studio_domain::msgdef::{Array, DefaultValue, ElementType, FieldPath, Primitive, TypeRegistry, Value};
 
@@ -22,71 +23,6 @@ const PACKAGES: &[&str] = &[
     "rcl_interfaces",
     "lifecycle_msgs",
 ];
-
-const PRIMITIVES: &[&str] =
-    &["bool", "byte", "char", "float32", "float64", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64"];
-
-const DELIMITER: &str = "================================================================================";
-
-fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/msgdefs/jazzy")
-}
-
-/// `(package, name) -> definition text` for every `.msg` (`kind = "msg"`) or `.srv` file.
-fn definitions(kind: &str) -> BTreeMap<(String, String), String> {
-    let mut out = BTreeMap::new();
-    for package in fs::read_dir(fixtures()).expect("fixtures directory") {
-        let package = package.unwrap().path();
-        let Ok(files) = fs::read_dir(package.join(kind)) else { continue };
-        let package_name = package.file_name().unwrap().to_string_lossy().into_owned();
-        for file in files {
-            let file = file.unwrap().path();
-            if file.extension().is_some_and(|e| e == kind) {
-                let name = file.file_stem().unwrap().to_string_lossy().into_owned();
-                out.insert((package_name.clone(), name), fs::read_to_string(&file).unwrap());
-            }
-        }
-    }
-    out
-}
-
-/// The message types a definition refers to, as `(package, name)` (a light scan, like
-/// rosbag2's dependency lookup; the parser under test is not used for it).
-fn references(package: &str, text: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let line = line.split('#').next().unwrap().trim();
-        let Some(token) = line.split_whitespace().next() else { continue };
-        if token == "---" {
-            continue;
-        }
-        let base = token.split('[').next().unwrap();
-        if PRIMITIVES.contains(&base) || base.starts_with("string") || base.starts_with("wstring") {
-            continue;
-        }
-        out.push(match base.split_once('/') {
-            Some((p, n)) => (p.to_owned(), n.to_owned()),
-            None => (package.to_owned(), base.to_owned()),
-        });
-    }
-    out
-}
-
-/// The full text of a type: its definition plus all transitive dependencies.
-fn full_text(messages: &BTreeMap<(String, String), String>, package: &str, definition: &str) -> String {
-    let mut text = definition.to_owned();
-    let mut seen = BTreeSet::new();
-    let mut queue = references(package, definition);
-    while let Some(dep) = queue.pop() {
-        if !seen.insert(dep.clone()) {
-            continue;
-        }
-        let dep_text = messages.get(&dep).unwrap_or_else(|| panic!("fixture missing {}/{}", dep.0, dep.1));
-        text.push_str(&format!("\n{DELIMITER}\nMSG: {}/{}\n{dep_text}", dep.0, dep.1));
-        queue.extend(references(&dep.0, dep_text));
-    }
-    text
-}
 
 #[test]
 fn every_message_and_service_parses_from_its_full_text() {
