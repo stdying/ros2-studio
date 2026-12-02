@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! cargo xtask doctor            check the toolchain
-//! cargo xtask check [--desktop] rustfmt + clippy -D warnings + dependency-direction check
+//! cargo xtask check [--desktop] [--release]
+//!                               rustfmt + clippy -D warnings + dependency-direction check
 //! cargo xtask test              all tests that need neither Qt nor ROS
 //! cargo xtask prepare [--docker] build the static Qt for CI and releases
 //! cargo xtask docker [CMD...]   run a command in the Linux build image
@@ -37,8 +38,12 @@ USAGE:
 
 COMMANDS:
     doctor            check Rust, wasm32-wasip2, Qt >= 6.12, C++ compiler, packaging tools, ROS
-    check [--desktop] rustfmt --check + clippy -D warnings + dependency-direction check
-                      (--desktop also lints the Qt desktop app; needs Qt 6.12)
+    check [--desktop] [--release]
+                      rustfmt --check + clippy -D warnings + dependency-direction check
+                      (--desktop also lints the Qt desktop app; needs Qt 6.12;
+                      --release lints with the release profile, so a following
+                      `cargo build --release` reuses the build-script outputs, e.g. the
+                      C++ of cxx-qt, instead of compiling them a second time for debug)
     test              all tests that need neither Qt nor ROS
     prepare [--docker] [--print-key] [--print-prefix]
                       build Qt 6.12.0 from the official sources (static) into
@@ -117,21 +122,33 @@ fn check_dependencies() -> Result<(), Error> {
 }
 
 fn check(rest: &[String]) -> Result<(), Error> {
-    let mut desktop = false;
+    let (mut desktop, mut release) = (false, false);
     for a in rest {
         match a.as_str() {
             "--desktop" => desktop = true,
+            "--release" => release = true,
             other => return Err(Error::Usage(other.to_string())),
         }
     }
     check_dependencies()?;
     sh(cargo().args(["fmt", "--all", "--check"]))?;
-    sh(cargo().args(["clippy", "--workspace", "--exclude", DESKTOP_PACKAGE, "--all-targets", "--", "-D", "warnings"]))?;
+    sh(cargo().args(clippy_args(&["--workspace", "--exclude", DESKTOP_PACKAGE], release)))?;
     if desktop {
         let qt = qt::require()?;
-        sh(cargo().args(["clippy", "-p", DESKTOP_PACKAGE, "--all-targets", "--", "-D", "warnings"]).env("QMAKE", &qt.qmake))?;
+        sh(cargo().args(clippy_args(&["-p", DESKTOP_PACKAGE], release)).env("QMAKE", &qt.qmake))?;
     }
     Ok(())
+}
+
+/// `cargo clippy` over `packages`, all targets, warnings denied.
+fn clippy_args<'a>(packages: &[&'a str], release: bool) -> Vec<&'a str> {
+    let mut args = vec!["clippy"];
+    args.extend_from_slice(packages);
+    if release {
+        args.push("--release");
+    }
+    args.extend(["--all-targets", "--", "-D", "warnings"]);
+    args
 }
 
 fn test() -> Result<(), Error> {
@@ -216,5 +233,17 @@ fn doctor() -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::ToolchainIncomplete)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clippy_release_goes_before_the_lint_options() {
+        let args = clippy_args(&["-p", DESKTOP_PACKAGE], true);
+        assert_eq!(args, ["clippy", "-p", DESKTOP_PACKAGE, "--release", "--all-targets", "--", "-D", "warnings"]);
+        assert!(!clippy_args(&["--workspace"], false).contains(&"--release"));
     }
 }

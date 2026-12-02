@@ -30,7 +30,7 @@
 | --- | --- | --- | --- |
 | P0-01 | 仓库骨架与 Cargo workspace | — | 完成 |
 | P0-02 | xtask：doctor / check / test / proto / wit / plugins | P0-01 | 完成 |
-| P0-03 | CI：logic / agent / app / 夜间 | P0-02 | 进行中（CI 与三平台构建系统代码完成，Linux 已本地跑通；待推送到 GitHub 实际运行） |
+| P0-03 | CI：logic / agent / app / 夜间 | P0-02 | 进行中（GitHub 上除 app-windows 外全部通过；Windows 磁盘写满已修改，待重跑） |
 | P0-04 | Agent 协议 proto 与插件 WIT 草案 | P0-02 | 未开始 |
 | P1-01 | domain：msg/srv 定义解析与类型树 | P0-01 | 未开始 |
 | P1-02 | 🔬 domain：CDR 解码 | P1-01 | 未开始 |

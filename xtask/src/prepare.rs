@@ -102,11 +102,13 @@ fn macos() -> Recipe {
 }
 
 /// x64 MSVC with the static runtime (/MT): the app is linked with `+crt-static`.
+/// No precompiled headers: MSVC writes a .pch of 100+ MB per target, which fills the
+/// disk of a GitHub runner long before the build ends.
 fn windows() -> Recipe {
     Recipe {
         platform: "windows-x64 msvc".into(),
         modules: &["qtbase", "qtdeclarative", "qtshadertools", "qtsvg", "qtimageformats"],
-        configure: configure_args(&["-static-runtime", "-qt-zlib"], &[]),
+        configure: configure_args(&["-static-runtime", "-qt-zlib"], &["-DBUILD_WITH_PCH=OFF"]),
     }
 }
 
@@ -300,6 +302,11 @@ mod tests {
     #[test]
     fn windows_uses_the_static_runtime() {
         assert!(windows().configure.iter().any(|a| a == "-static-runtime"));
+    }
+
+    #[test]
+    fn windows_builds_without_precompiled_headers() {
+        assert!(windows().configure.iter().any(|a| a == "-DBUILD_WITH_PCH=OFF"));
     }
 
     #[test]

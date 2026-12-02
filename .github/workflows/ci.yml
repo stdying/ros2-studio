@@ -118,8 +118,8 @@ jobs:
           path: ${{ steps.qt.outputs.prefix }}
       - run: cargo xtask docker cargo xtask doctor
       # Lints the desktop crate (and the rest of the workspace) against the static Qt.
-      - run: cargo xtask docker cargo xtask check --desktop
-      - run: cargo xtask docker cargo build -p ros2studio_desktop --locked
+      - run: cargo xtask docker cargo xtask check --desktop --release
+      - run: cargo xtask docker cargo build -p ros2studio_desktop --release --locked
 
   # macOS: one universal Qt (x86_64 + arm64, macOS 14.4+); the app is linked for both.
   app-macos:
@@ -156,9 +156,9 @@ jobs:
       - name: Point QMAKE at the prepared Qt
         run: echo "QMAKE=${{ steps.qt.outputs.prefix }}/bin/qmake" >> "$GITHUB_ENV"
       - run: cargo xtask doctor
-      - run: cargo xtask check --desktop
-      - run: cargo build -p ros2studio_desktop --locked
-      - run: cargo build -p ros2studio_desktop --locked --target x86_64-apple-darwin
+      - run: cargo xtask check --desktop --release
+      - run: cargo build -p ros2studio_desktop --release --locked
+      - run: cargo build -p ros2studio_desktop --release --locked --target x86_64-apple-darwin
 
   # Windows: x64 MSVC Qt with the static runtime (/MT), so Rust links with +crt-static.
   app-windows:
@@ -198,7 +198,11 @@ jobs:
           arch: x64
       - name: Build Qt
         if: steps.qt-cache.outputs.cache-hit != 'true'
-        run: cargo xtask prepare
+        run: |
+          Get-PSDrive -PSProvider FileSystem
+          cargo xtask prepare
+          if ($LASTEXITCODE -ne 0) { Get-PSDrive -PSProvider FileSystem; exit $LASTEXITCODE }
+          Get-PSDrive -PSProvider FileSystem
       - if: steps.qt-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -207,5 +211,5 @@ jobs:
       - name: Point QMAKE at the prepared Qt
         run: '"QMAKE=${{ steps.qt.outputs.prefix }}\bin\qmake.exe" >> $env:GITHUB_ENV'
       - run: cargo xtask doctor
-      - run: cargo xtask check --desktop
-      - run: cargo build -p ros2studio_desktop --locked
+      - run: cargo xtask check --desktop --release
+      - run: cargo build -p ros2studio_desktop --release --locked
