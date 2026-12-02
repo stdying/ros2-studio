@@ -39,7 +39,7 @@ ROS2 Studio 是跨平台的 ROS 2 数据可视化与运行监控平台。Studio�
 
 ## 代码约定
 
-- Rust 1.87+，edition 2021；提交 `Cargo.lock`；`rustfmt` + `clippy -D warnings` 必须干净。示例插件目标 `wasm32-wasip2`。
+- Rust 1.95+（MSRV，§14.4），edition 2021；提交 `Cargo.lock`；`rustfmt` + `clippy -D warnings` 必须干净。示例插件目标 `wasm32-wasip2`。
 - 错误：每个模块一个 `enum`，实现 `code()` 与 `retryable()`；错误码见 §7.4。不 panic 到线程边界之外；不用 `Result<_, String>`。插件 trap 只让该插件进入 `Failed`。
 - ID 一律不透明 newtype；时间字段缺失用 `None`，不伪造（§8.3）。
 - 所有队列、缓存、消息大小、查询结果、插件内存都有上限（§8.8、§12.2、§14）。

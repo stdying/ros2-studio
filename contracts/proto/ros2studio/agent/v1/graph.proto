@@ -1,0 +1,85 @@
+// ROS graph: snapshot and increments (spec §6.3, §10.1).
+//
+// The client takes a snapshot (GetGraph), then watches from its cursor (WatchGraph); the
+// two together have no gap. A cursor the Agent no longer remembers fails with
+// RESYNC_REQUIRED and the client takes a new snapshot.
+
+syntax = "proto3";
+
+package ros2studio.agent.v1;
+
+import "ros2studio/agent/v1/common.proto";
+
+// Nodes are identified by their fully qualified name. Several live nodes with one name
+// are reported as one entry with `instances > 1` (a conflict, not merged, §10.1).
+message Node {
+  // Fully qualified name, e.g. "/ns/talker".
+  string name = 1;
+  uint32 instances = 2;
+}
+
+// One publisher or subscriber of a topic.
+message Endpoint {
+  // Fully qualified node name.
+  string node = 1;
+  string type = 2;
+  Qos qos = 3;
+  // rmw endpoint GID, distinguishes endpoints of one node.
+  bytes gid = 4;
+}
+
+message Topic {
+  string name = 1;
+  // All types seen on the topic (normally one).
+  repeated string types = 2;
+  repeated Endpoint publishers = 3;
+  repeated Endpoint subscribers = 4;
+}
+
+message Service {
+  string name = 1;
+  repeated string types = 2;
+  // Fully qualified node names.
+  repeated string servers = 3;
+  repeated string clients = 4;
+}
+
+message Action {
+  string name = 1;
+  repeated string types = 2;
+  repeated string servers = 3;
+  repeated string clients = 4;
+}
+
+message GetGraphRequest {
+  RequestHeader header = 1;
+}
+
+message Graph {
+  // Position of this snapshot in the Agent's change sequence.
+  uint64 cursor = 1;
+  repeated Node nodes = 2;
+  repeated Topic topics = 3;
+  repeated Service services = 4;
+  repeated Action actions = 5;
+}
+
+message WatchGraphRequest {
+  RequestHeader header = 1;
+  // `Graph.cursor` of the snapshot (or the last delta) the client has.
+  uint64 cursor = 2;
+}
+
+// Changes since the previous cursor. Changed entities are sent whole and replace the
+// client's entry with the same name; removed ones are listed by name.
+message GraphDelta {
+  uint64 cursor = 1;
+  repeated Node nodes_changed = 2;
+  repeated string nodes_removed = 3;
+  repeated Topic topics_changed = 4;
+  repeated string topics_removed = 5;
+  repeated Service services_changed = 6;
+  repeated string services_removed = 7;
+  repeated Action actions_changed = 8;
+  repeated string actions_removed = 9;
+}

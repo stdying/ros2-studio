@@ -1,0 +1,38 @@
+// Write operations: publish and service calls (spec §6.3, §10.2, §14.1). The client
+// encodes and decodes CDR; the Agent checks permissions and its whitelist.
+
+syntax = "proto3";
+
+package ros2studio.agent.v1;
+
+import "ros2studio/agent/v1/common.proto";
+
+// Publishes one message; periodic publishing is repeated calls by the client.
+message PublishRequest {
+  RequestHeader header = 1;
+  string topic = 2;
+  string type = 3;
+  // Unset: system default profile.
+  Qos qos = 4;
+  bytes cdr = 5;
+  // The spec's "deadline" (0: Agent default).
+  uint32 timeout_ms = 6;
+}
+
+message PublishReply {}
+
+message CallServiceRequest {
+  RequestHeader header = 1;
+  string service = 2;
+  // Service type, e.g. "std_srvs/srv/Trigger".
+  string type = 3;
+  // Serialized request (CDR).
+  bytes cdr = 4;
+  // The spec's "deadline": how long the Agent waits for the response (0: Agent default).
+  uint32 timeout_ms = 5;
+}
+
+message CallServiceReply {
+  // Serialized response (CDR).
+  bytes cdr = 1;
+}

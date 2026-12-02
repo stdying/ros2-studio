@@ -1,6 +1,6 @@
 # CI per spec §14.5. The nightly job lives in nightly.yml.
 #
-#   logic  Linux / Windows / macOS, no Qt and no ROS: cargo xtask check + test
+#   logic  Linux / Windows / macOS, no Qt and no ROS: cargo xtask check + test + proto + wit
 #   agent  ROS official container, one target Distribution: colcon build + test of agent/
 #   app-*  Linux / macOS / Windows: build the desktop app against the static Qt of
 #          `cargo xtask prepare` (cached; a cache miss builds Qt, ~1 h)
@@ -39,6 +39,9 @@ jobs:
       - run: cargo xtask doctor
       - run: cargo xtask check
       - run: cargo xtask test
+      # Breaking changes of the Agent protocol and the plugin interface against their baselines.
+      - run: cargo xtask proto
+      - run: cargo xtask wit
 
   # The ROS Agent, built with colcon inside the official ROS container.
   # Skeleton stage: agent/ is an empty ament_cmake package; P2-01 switches this to

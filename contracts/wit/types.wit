@@ -1,0 +1,50 @@
+package ros2studio:plugin@1.0.0;
+
+/// Data exchanged with plugins (spec §12.3). Draft; finalized in P9-01 after the §16.1
+/// plugin-runtime validation. No Rust, Qt or ROS client types, no pointers.
+interface types {
+    /// One node of a value tree. WIT has no recursive types, so a tree is a flat list of
+    /// nodes and containers refer to their children by index into that list.
+    variant value-node {
+        null,
+        boolean(bool),
+        int(s64),
+        uint(u64),
+        float(f64),
+        text(string),
+        bytes(list<u8>),
+        /// Indexes of the elements.
+        %list(list<u32>),
+        /// Field names and the indexes of their values.
+        %record(list<tuple<string, u32>>),
+    }
+
+    /// A value tree (e.g. a decoded message); node 0 is the root.
+    record value {
+        nodes: list<value-node>,
+    }
+
+    record message {
+        topic: string,
+        type-name: string,
+        /// Nanoseconds on the unified timeline.
+        time-ns: s64,
+        value: value,
+    }
+
+    /// Severity for `host.log` and diagnostics.
+    enum level {
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    /// A topic a data-source plugin provides.
+    record topic-info {
+        name: string,
+        type-name: string,
+        /// Type definition text (ros2msg), when the plugin has one.
+        definition: option<string>,
+    }
+}

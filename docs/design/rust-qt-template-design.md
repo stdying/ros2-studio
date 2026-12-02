@@ -12,7 +12,7 @@
 | 构建 | cargo workspace + `xtask`（不用 CMake） |
 | Qt | 6.12 LTS（xtask 中 `MIN_QT = (6, 12)`） |
 | 桥接 | cxx-qt 0.10（Rust QObject）、cxx 1.0（Rust ⇄ 手写 C++） |
-| Rust | 1.87+，edition 2021 |
+| Rust | 1.95+，edition 2021 |
 | 平台 | Windows / macOS / Linux，CI 三平台构建和打包 |
 
 **示例领域**：打开一个文本文件（后台加载，带进度和取消），按关键字过滤行（查询变长时增量删除，列表保持滚动位置），用手写 C++ 组件画出行长度分布图。它刚好覆盖了真实项目最常见的几类需求：后台任务、可变列表、跨组件共享数据、自定义绘制。
@@ -302,6 +302,6 @@ core、service、xtask 已完整验证；Qt 部分在没有 Qt 的环境中生�
 **已知事项**
 
 - 未附带 `Cargo.lock`：第一次构建生成，应用项目应提交它。
-- 要求 Rust 1.87+（用到 `is_multiple_of`）。
+- 要求 Rust 1.95+（项目 MSRV；`is_multiple_of` 本身需要 1.87+）。
 - 迁移到 edition 2024 时，`main.rs` 里的 `std::env::set_var` 需要包一层 `unsafe`。
 - 改名后显示名称默认是大驼峰形式；需要空格或中文名时，改 xtask 的 `APP_NAME`、`.desktop` 文件和 `Main.qml` 的 `title`。

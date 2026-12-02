@@ -10,6 +10,9 @@ description = "PluginRuntime implementation: Wasmtime + WIT bindings"
 [dependencies]
 ros2studio_application.workspace = true
 ros2studio_domain.workspace = true
+# Host bindings only for now (P0-04); compiler, WASI, epoch and memory limits come with
+# the runtime (P9-01).
+wasmtime = { workspace = true, features = ["component-model", "runtime", "std"] }
 
 [lints]
 workspace = true

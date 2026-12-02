@@ -10,6 +10,14 @@ description = "RosLink implementation: ROS2 Studio Agent protocol (gRPC)"
 [dependencies]
 ros2studio_application.workspace = true
 ros2studio_domain.workspace = true
+prost.workspace = true
+# Client side only: generated code + HTTP/2 channel (TLS is added with the connection, P2-04).
+tonic = { workspace = true, features = ["codegen", "channel"] }
+tonic-prost.workspace = true
+
+[build-dependencies]
+protoc-bin-vendored.workspace = true
+tonic-prost-build.workspace = true
 
 [lints]
 workspace = true

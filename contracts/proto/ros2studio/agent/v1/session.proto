@@ -1,0 +1,85 @@
+// Session, capability negotiation and heartbeat (spec §6.2, §8.5, §14.1).
+
+syntax = "proto3";
+
+package ros2studio.agent.v1;
+
+import "ros2studio/agent/v1/common.proto";
+
+// This document describes protocol 1.0. A different major version is rejected.
+message ProtocolVersion {
+  uint32 major = 1;
+  uint32 minor = 2;
+}
+
+// Opens a session. Failures: different major version -> FAILED_PRECONDITION (the client
+// shows "Incompatible"); missing or invalid token -> UNAUTHENTICATED ("Unauthorized").
+message HelloRequest {
+  RequestHeader header = 1;
+  ProtocolVersion protocol_version = 2;
+  // Identifies the client installation in the Agent's audit log.
+  string client_id = 3;
+  // Access token; empty when the Agent listens on loopback without tokens. Never logged.
+  string token = 4;
+}
+
+enum Access {
+  ACCESS_UNSPECIFIED = 0;
+  ACCESS_READ = 1;
+  ACCESS_READ_WRITE = 2;
+}
+
+// What the token allows (§6.2, §14.1-2). Write operations additionally need the target
+// to be on the Agent's write whitelist.
+message Permissions {
+  Access access = 1;
+  // Separate permission to start/stop recordings and download them.
+  bool record = 2;
+}
+
+// Agent-side limits the client should respect (§14.1-5); 0 means "not limited".
+message AgentLimits {
+  uint32 max_subscriptions = 1;
+  uint64 max_message_bytes = 2;
+  double max_rate_hz = 3;
+  double max_publish_rate_hz = 4;
+}
+
+message Welcome {
+  // Identifies the session in `RequestHeader.session_id`.
+  string session_id = 1;
+  string agent_version = 2;
+  ProtocolVersion protocol_version = 3;
+  string ros_distro = 4;
+  string rmw = 5;
+  uint32 domain_id = 6;
+  // Distinguishes the data of several robots (§6.2, §8.2).
+  string robot_id = 7;
+  // Operations actually available, e.g. "service_call", "publish", "parameters",
+  // "record", "metrics", "topic_statistics", "fetch_asset", "transform.<name>" (§6.5).
+  repeated string capabilities = 8;
+  Permissions permissions = 9;
+  // How often the client sends Heartbeat. The Agent ends a session (and releases its
+  // subscriptions) after three missed intervals.
+  uint32 heartbeat_interval_ms = 10;
+  AgentLimits limits = 11;
+}
+
+// Keeps the session alive and samples the clock offset (§8.5): the client keeps the
+// sample with the smallest round trip, using its own send/receive times around the
+// Agent's receive/send times (NTP-style).
+message HeartbeatRequest {
+  RequestHeader header = 1;
+  int64 client_send_time_ns = 2;
+}
+
+message HeartbeatReply {
+  // Echo of the request.
+  int64 client_send_time_ns = 1;
+  // Agent wall clock (system time) when the request arrived and when the reply left.
+  int64 agent_receive_time_ns = 2;
+  int64 agent_send_time_ns = 3;
+  // ROS time of the Agent node, which differs from the wall clock under simulated time.
+  optional int64 agent_ros_time_ns = 4;
+  bool use_sim_time = 5;
+}

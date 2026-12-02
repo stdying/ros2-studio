@@ -849,7 +849,7 @@ CLI 用同一套 Core 服务，提供 `connect`、`graph`、`echo`、`param`、`
 
 | 部分 | 选择 |
 | --- | --- |
-| Rust | 1.87+，edition 2021；`rust-toolchain.toml`；提交 `Cargo.lock`；插件示例需 `wasm32-wasip2` target |
+| Rust | 1.95+（MSRV），edition 2021；`rust-toolchain.toml`；提交 `Cargo.lock`；插件示例需 `wasm32-wasip2` target |
 | Qt | 6.12 LTS（`QMAKE`）；3D 若选 Qt Quick 3D 需对应模块 |
 | 桥接 | cxx-qt 0.10、cxx 1.0 |
 | 插件 | Wasmtime（版本锁定）、`wit-bindgen` |

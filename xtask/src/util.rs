@@ -90,6 +90,27 @@ pub(crate) fn io<T>(path: &Path, r: std::io::Result<T>) -> Result<T, Error> {
     r.map_err(|source| Error::Io { path: path.display().to_string(), source })
 }
 
+/// Replaces `dst` with a copy of the files directly in `src` (with `recursive`, of its whole
+/// tree) for which `keep` returns true.
+pub(crate) fn copy_files(src: &Path, dst: &Path, recursive: bool, keep: &dyn Fn(&Path) -> bool) -> Result<(), Error> {
+    if dst.exists() {
+        io(dst, std::fs::remove_dir_all(dst))?;
+    }
+    io(dst, std::fs::create_dir_all(dst))?;
+    for entry in io(src, std::fs::read_dir(src))? {
+        let path = io(src, entry)?.path();
+        let target = dst.join(path.file_name().unwrap_or_default());
+        if path.is_dir() {
+            if recursive {
+                copy_files(&path, &target, true, keep)?;
+            }
+        } else if keep(&path) {
+            io(&path, std::fs::copy(&path, &target))?;
+        }
+    }
+    Ok(())
+}
+
 /// First `major.minor.patch` triple in `text` (e.g. from `rustc --version`).
 pub(crate) fn version_triple(text: &str) -> Option<(u32, u32, u32)> {
     text.split(|c: char| !(c.is_ascii_digit() || c == '.')).find_map(|word| {

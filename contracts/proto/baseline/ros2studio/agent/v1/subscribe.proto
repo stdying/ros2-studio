@@ -1,0 +1,89 @@
+// Subscriptions, message batches and type definitions (spec §6.3, §6.4, §6.5, §6.8).
+
+syntax = "proto3";
+
+package ros2studio.agent.v1;
+
+import "ros2studio/agent/v1/common.proto";
+
+// An optional per-type transform (§6.5, MAY). Reserved in V1: `name` matches a
+// capability "transform.<name>" of the Welcome; the output is still CDR of the same type.
+message TransformSpec {
+  string name = 1;
+  map<string, string> options = 2;
+}
+
+message SubscribeRequest {
+  RequestHeader header = 1;
+  string topic = 2;
+  // Message type, e.g. "sensor_msgs/msg/Image"; empty when the topic has one type.
+  string type = 3;
+  // Unset: the Agent chooses a profile compatible with the publishers.
+  Qos qos = 4;
+  // Upper bound of messages per second sent to this client; 0: the Agent's limit.
+  double max_rate_hz = 5;
+  // Larger messages are sent as metadata only (`RawMessage.omitted`); 0: the Agent's limit.
+  uint64 max_message_bytes = 6;
+  // Reserved for §6.5; unset: no transform.
+  TransformSpec transform = 7;
+}
+
+// Complete definition of a type including all types it depends on (§6.3, §6.8).
+message TypeDefinition {
+  string type = 1;
+  // "ros2msg" or "ros2idl", as in MCAP schemas.
+  string encoding = 2;
+  // MCAP-style text: the type's definition, then each dependency after a line of "="
+  // and "MSG: <package>/<name>".
+  string text = 3;
+}
+
+message GetTypeDefinitionRequest {
+  RequestHeader header = 1;
+  string type = 2;
+}
+
+// First event of a Subscribe stream.
+message Subscribed {
+  // Used in `MessageBatch.subscription_id`.
+  uint64 subscription_id = 1;
+  // The type actually subscribed.
+  string type = 2;
+  // The QoS actually used.
+  Qos qos = 3;
+  // Unset when the type is not installed on the Agent (NOT_FOUND, §6.8): the topic is
+  // still delivered and the client shows sizes only.
+  TypeDefinition definition = 4;
+}
+
+// One ROS message as received by the Agent; not decoded (§6.4).
+message RawMessage {
+  int64 receive_time_ns = 1;
+  optional int64 publish_time_ns = 2;
+  optional uint64 sequence = 3;
+  // Serialized message (CDR); empty when `omitted`.
+  bytes cdr = 4;
+  // Size of the serialized message in bytes.
+  uint64 size = 5;
+  // Larger than the subscription's `max_message_bytes`: metadata only.
+  bool omitted = 6;
+}
+
+message MessageBatch {
+  uint64 subscription_id = 1;
+  repeated RawMessage messages = 2;
+  // Dropped by the full send queue (DropOldest) since the previous batch.
+  uint64 dropped_since_last = 3;
+  // The transform applied to these messages; unset: none.
+  TransformSpec transform_applied = 4;
+  // Skipped by `max_rate_hz` since the previous batch (intentional, not a loss).
+  uint64 rate_limited_since_last = 5;
+}
+
+// Subscribe stream: `subscribed` first, then batches. Ending the call unsubscribes.
+message SubscribeEvent {
+  oneof event {
+    Subscribed subscribed = 1;
+    MessageBatch batch = 2;
+  }
+}

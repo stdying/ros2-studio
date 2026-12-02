@@ -1,0 +1,89 @@
+// ROS2 Studio Agent protocol v1: types shared by all requests (spec §6, §7.4).
+//
+// Conventions of the whole package:
+// - Times are `int64` nanoseconds since the Unix epoch (`*_time_ns`); durations are
+//   `int64` nanoseconds (`*_ns`) or `uint32` milliseconds (`*_ms`).
+// - Every request starts with `RequestHeader header = 1`.
+// - A call that fails as a whole ends with a gRPC status whose `details` carry an `Error`
+//   (binary Protobuf). Per-item failures (e.g. one parameter of SetParameters) are part of
+//   the reply instead.
+// - Optional scalars use proto3 `optional`; an absent time is absent, never faked (§8.3).
+
+syntax = "proto3";
+
+package ros2studio.agent.v1;
+
+// Carried by every request.
+message RequestHeader {
+  // Chosen by the client; written to both sides' logs and the Agent's audit log (§14.1).
+  string correlation_id = 1;
+  // `Welcome.session_id`; empty only in `HelloRequest`.
+  string session_id = 2;
+}
+
+// Unified error codes (spec §7.4).
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_INVALID_ARGUMENT = 1;
+  ERROR_CODE_NOT_FOUND = 2;
+  ERROR_CODE_ALREADY_EXISTS = 3;
+  ERROR_CODE_FAILED_PRECONDITION = 4;
+  ERROR_CODE_PERMISSION_DENIED = 5;
+  ERROR_CODE_UNAUTHENTICATED = 6;
+  ERROR_CODE_UNAVAILABLE = 7;
+  ERROR_CODE_UNIMPLEMENTED = 8;
+  ERROR_CODE_DEADLINE_EXCEEDED = 9;
+  ERROR_CODE_CANCELLED = 10;
+  ERROR_CODE_RESOURCE_EXHAUSTED = 11;
+  // A cursor (WatchGraph) is no longer valid: take a new snapshot.
+  ERROR_CODE_RESYNC_REQUIRED = 12;
+  ERROR_CODE_INTERNAL = 13;
+}
+
+message Error {
+  ErrorCode code = 1;
+  // Diagnostic text for logs; clients map `code` to their own user-facing text (§7.4).
+  string message = 2;
+}
+
+// ROS 2 QoS profile (rmw_qos_profile_t). Unset enums mean "system default".
+message Qos {
+  enum Reliability {
+    RELIABILITY_UNSPECIFIED = 0;
+    RELIABILITY_RELIABLE = 1;
+    RELIABILITY_BEST_EFFORT = 2;
+  }
+  enum Durability {
+    DURABILITY_UNSPECIFIED = 0;
+    DURABILITY_VOLATILE = 1;
+    DURABILITY_TRANSIENT_LOCAL = 2;
+  }
+  enum History {
+    HISTORY_UNSPECIFIED = 0;
+    HISTORY_KEEP_LAST = 1;
+    HISTORY_KEEP_ALL = 2;
+  }
+  enum Liveliness {
+    LIVELINESS_UNSPECIFIED = 0;
+    LIVELINESS_AUTOMATIC = 1;
+    LIVELINESS_MANUAL_BY_TOPIC = 2;
+  }
+  Reliability reliability = 1;
+  Durability durability = 2;
+  History history = 3;
+  // KEEP_LAST depth.
+  uint32 depth = 4;
+  optional int64 deadline_ns = 5;
+  optional int64 lifespan_ns = 6;
+  Liveliness liveliness = 7;
+  optional int64 liveliness_lease_duration_ns = 8;
+}
+
+// A contiguous piece of a file (FetchRecording, FetchAsset). Chunks arrive in order.
+message FileChunk {
+  // Byte offset of `data` in the file.
+  uint64 offset = 1;
+  bytes data = 2;
+  // Total size of the file, so the client can resume and show progress.
+  uint64 file_size = 3;
+}

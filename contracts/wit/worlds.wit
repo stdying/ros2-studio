@@ -1,0 +1,71 @@
+package ros2studio:plugin@1.0.0;
+
+/// Message Processor (spec §12.1): batches of subscribed messages in, derived topics out.
+world processor {
+    import host;
+    use types.{message};
+
+    export on-batch: func(batch: list<message>) -> list<message>;
+}
+
+/// Diagnostics Rule (spec §12.1): metrics and messages in, health states out.
+world diagnostics-rule {
+    import host;
+    use types.{message, level};
+
+    /// Per object: its name, level and an explanation.
+    export evaluate: func(batch: list<message>) -> list<tuple<string, level, string>>;
+}
+
+/// Data Source (spec §12.1): reads a file from an authorized path, or generates data.
+/// Draft (P9-01).
+world data-source {
+    import host;
+    use types.{message, topic-info};
+
+    /// Opens the source with its configuration (JSON) and lists its topics.
+    export open: func(config: string) -> result<list<topic-info>, string>;
+    /// The next messages in time order, at most `max-messages`; empty at the end.
+    export read: func(max-messages: u32) -> result<list<message>, string>;
+    /// Continues reading from the first message at or after `time-ns`.
+    export seek: func(time-ns: s64) -> result<_, string>;
+}
+
+/// Declarative Panel (spec §12.5): a layout of public Components, data bindings and
+/// commands; no QML, JS or native code. Draft (P9-01).
+world panel {
+    import host;
+    use types.{value};
+
+    /// Where a component property gets its data from.
+    variant binding-source {
+        /// A field of a topic: (topic, field path).
+        topic-field(tuple<string, string>),
+        /// A named output of this plugin (see `view-data`).
+        plugin-output(string),
+    }
+
+    record binding {
+        property: string,
+        source: binding-source,
+    }
+
+    /// One component of the layout. The layout is a flat list (WIT has no recursive
+    /// types): node 0 is the root, `parent` is an index into the list.
+    record component-node {
+        parent: option<u32>,
+        /// Name of a public Component of the catalog (spec §11.1).
+        component: string,
+        properties: list<tuple<string, value>>,
+        bindings: list<binding>,
+        /// Command sent to `on-command` when the user interacts with the component.
+        command: option<string>,
+    }
+
+    /// The panel layout for a configuration (JSON).
+    export describe: func(config: string) -> result<list<component-node>, string>;
+    /// Current values of the plugin outputs used by `plugin-output` bindings.
+    export view-data: func() -> list<tuple<string, value>>;
+    /// Handles a command from a component interaction.
+    export on-command: func(command: string, argument: value) -> result<_, string>;
+}

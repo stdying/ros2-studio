@@ -10,6 +10,12 @@ description = "Development, CI and packaging tasks: cargo xtask <command>"
 # No Qt or ROS: builds on every CI runner.
 [dependencies]
 serde_json.workspace = true
+# `xtask proto`: protoc parses contracts/proto into descriptors, compared with the baseline.
+protoc-bin-vendored.workspace = true
+prost.workspace = true
+prost-types.workspace = true
+# `xtask wit`: parses contracts/wit, compared with the baseline.
+wit-parser = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

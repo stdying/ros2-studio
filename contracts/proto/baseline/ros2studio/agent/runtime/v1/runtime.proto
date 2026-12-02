@@ -1,0 +1,7 @@
+// Reserved package of the Agent's Runtime Adapter (spec §6.8): starting and stopping
+// processes and launch files. V1 does not implement it (spec §1, §16.3), so the package
+// defines nothing yet.
+
+syntax = "proto3";
+
+package ros2studio.agent.runtime.v1;

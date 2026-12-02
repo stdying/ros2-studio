@@ -1,0 +1,77 @@
+// Robot-side recording (spec §6.6, §8.6, §14.1). Paths are relative to the Agent's
+// configured recording directory; anything outside it is refused.
+
+syntax = "proto3";
+
+package ros2studio.agent.v1;
+
+import "ros2studio/agent/v1/common.proto";
+
+enum RecordingStorage {
+  RECORDING_STORAGE_UNSPECIFIED = 0;
+  RECORDING_STORAGE_MCAP = 1;
+}
+
+enum RecordingCompression {
+  RECORDING_COMPRESSION_UNSPECIFIED = 0;
+  RECORDING_COMPRESSION_NONE = 1;
+  RECORDING_COMPRESSION_ZSTD = 2;
+  RECORDING_COMPRESSION_LZ4 = 3;
+}
+
+message StartRecordingRequest {
+  RequestHeader header = 1;
+  // Topics to record; ignored when `all_topics`.
+  repeated string topics = 2;
+  bool all_topics = 3;
+  RecordingStorage storage = 4;
+  RecordingCompression compression = 5;
+  // Start a new file after this many bytes (0: no split).
+  uint64 split_size_bytes = 6;
+  // Stop after this duration (0: until StopRecording).
+  int64 max_duration_ns = 7;
+  // Subdirectory of the recording directory (empty: the directory itself).
+  string output_dir = 8;
+}
+
+message StartRecordingReply {
+  string recording_id = 1;
+}
+
+message StopRecordingRequest {
+  RequestHeader header = 1;
+  string recording_id = 2;
+}
+
+message StopRecordingReply {
+  // Files written by the recording.
+  repeated RecordingFile files = 1;
+}
+
+message RecordingFile {
+  // Relative to the recording directory.
+  string path = 1;
+  uint64 size_bytes = 2;
+  int64 modified_time_ns = 3;
+  // Empty for files not written by a recording of this Agent run.
+  string recording_id = 4;
+  // False while the file is still being written.
+  bool complete = 5;
+}
+
+message ListRecordingsRequest {
+  RequestHeader header = 1;
+}
+
+message ListRecordingsReply {
+  repeated RecordingFile files = 1;
+}
+
+// Downloads a byte range of a recording file (resumable; Remote File Source, §8.2).
+message FetchRecordingRequest {
+  RequestHeader header = 1;
+  string path = 2;
+  uint64 offset = 3;
+  // Bytes to send from `offset`; 0: to the end of the file.
+  uint64 length = 4;
+}

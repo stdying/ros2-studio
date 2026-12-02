@@ -1,0 +1,105 @@
+// System metrics, topic statistics and recording status (spec §6.6, §6.7), and resource
+// files for the 3D panel (§11.4).
+
+syntax = "proto3";
+
+package ros2studio.agent.v1;
+
+import "ros2studio/agent/v1/common.proto";
+
+message WatchMetricsRequest {
+  RequestHeader header = 1;
+  // Sampling period (0: the Agent's configured period).
+  uint32 period_ms = 2;
+  bool system = 3;
+  // Topics to count and measure without forwarding their content.
+  repeated string topic_statistics = 4;
+  bool recordings = 5;
+}
+
+message CpuMetrics {
+  double total_percent = 1;
+  repeated double per_core_percent = 2;
+}
+
+message MemoryMetrics {
+  uint64 total_bytes = 1;
+  uint64 used_bytes = 2;
+  uint64 swap_total_bytes = 3;
+  uint64 swap_used_bytes = 4;
+}
+
+message DiskMetrics {
+  string mount_point = 1;
+  uint64 total_bytes = 2;
+  uint64 available_bytes = 3;
+}
+
+message NetworkMetrics {
+  string interface = 1;
+  double receive_bytes_per_second = 2;
+  double transmit_bytes_per_second = 3;
+}
+
+message TemperatureMetrics {
+  string sensor = 1;
+  double celsius = 2;
+}
+
+message SystemMetrics {
+  CpuMetrics cpu = 1;
+  MemoryMetrics memory = 2;
+  repeated DiskMetrics disks = 3;
+  repeated NetworkMetrics networks = 4;
+  // Only sensors the system exposes.
+  repeated TemperatureMetrics temperatures = 5;
+}
+
+// Measured over the last sampling period.
+message TopicStatistics {
+  string topic = 1;
+  uint64 message_count = 2;
+  double frequency_hz = 3;
+  int64 interval_mean_ns = 4;
+  int64 interval_min_ns = 5;
+  int64 interval_max_ns = 6;
+  int64 interval_stddev_ns = 7;
+  uint64 size_mean_bytes = 8;
+  uint64 size_max_bytes = 9;
+  optional int64 last_receive_time_ns = 10;
+}
+
+enum RecordingState {
+  RECORDING_STATE_UNSPECIFIED = 0;
+  RECORDING_STATE_RECORDING = 1;
+  RECORDING_STATE_STOPPED = 2;
+  RECORDING_STATE_FAILED = 3;
+}
+
+message RecordingStatus {
+  string recording_id = 1;
+  RecordingState state = 2;
+  uint64 bytes_written = 3;
+  uint64 messages_written = 4;
+  int64 duration_ns = 5;
+  // Why the Agent stopped it on its own, e.g. RESOURCE_EXHAUSTED when free disk space
+  // fell below the threshold (§6.6).
+  Error stop_reason = 6;
+}
+
+message MetricsUpdate {
+  // Agent wall clock of the sample.
+  int64 time_ns = 1;
+  // Set when requested.
+  SystemMetrics system = 2;
+  repeated TopicStatistics topics = 3;
+  repeated RecordingStatus recordings = 4;
+}
+
+// Resource files referenced by robot descriptions, e.g. meshes (§11.4). Only files
+// inside ROS package directories; anything else is refused (§14.1-4).
+message FetchAssetRequest {
+  RequestHeader header = 1;
+  // "package://<package>/<path>" or "file://<absolute path inside a package directory>".
+  string uri = 2;
+}

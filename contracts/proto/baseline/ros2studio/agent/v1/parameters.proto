@@ -1,0 +1,131 @@
+// Node parameters (spec §6.3, §10.2): values, descriptors, per-parameter results.
+
+syntax = "proto3";
+
+package ros2studio.agent.v1;
+
+import "ros2studio/agent/v1/common.proto";
+
+message BoolArray {
+  repeated bool values = 1;
+}
+
+message IntegerArray {
+  repeated int64 values = 1;
+}
+
+message DoubleArray {
+  repeated double values = 1;
+}
+
+message StringArray {
+  repeated string values = 1;
+}
+
+// rcl_interfaces/msg/ParameterValue; no field set means PARAMETER_NOT_SET.
+message ParameterValue {
+  oneof value {
+    bool bool_value = 1;
+    int64 integer_value = 2;
+    double double_value = 3;
+    string string_value = 4;
+    bytes byte_array_value = 5;
+    BoolArray bool_array_value = 6;
+    IntegerArray integer_array_value = 7;
+    DoubleArray double_array_value = 8;
+    StringArray string_array_value = 9;
+  }
+}
+
+enum ParameterType {
+  PARAMETER_TYPE_UNSPECIFIED = 0;
+  PARAMETER_TYPE_BOOL = 1;
+  PARAMETER_TYPE_INTEGER = 2;
+  PARAMETER_TYPE_DOUBLE = 3;
+  PARAMETER_TYPE_STRING = 4;
+  PARAMETER_TYPE_BYTE_ARRAY = 5;
+  PARAMETER_TYPE_BOOL_ARRAY = 6;
+  PARAMETER_TYPE_INTEGER_ARRAY = 7;
+  PARAMETER_TYPE_DOUBLE_ARRAY = 8;
+  PARAMETER_TYPE_STRING_ARRAY = 9;
+}
+
+message IntegerRange {
+  int64 from_value = 1;
+  int64 to_value = 2;
+  uint64 step = 3;
+}
+
+message FloatingPointRange {
+  double from_value = 1;
+  double to_value = 2;
+  double step = 3;
+}
+
+// rcl_interfaces/msg/ParameterDescriptor.
+message ParameterDescriptor {
+  ParameterType type = 1;
+  string description = 2;
+  string additional_constraints = 3;
+  bool read_only = 4;
+  bool dynamic_typing = 5;
+  IntegerRange integer_range = 6;
+  FloatingPointRange floating_point_range = 7;
+}
+
+message Parameter {
+  string name = 1;
+  ParameterValue value = 2;
+  // Set in GetParameters replies when requested; ignored in SetParameters.
+  ParameterDescriptor descriptor = 3;
+}
+
+message ListParametersRequest {
+  RequestHeader header = 1;
+  // Fully qualified node name.
+  string node = 2;
+  repeated string prefixes = 3;
+  // 0: unlimited depth.
+  uint32 depth = 4;
+  uint32 timeout_ms = 5;
+}
+
+message ListParametersReply {
+  repeated string names = 1;
+  repeated string prefixes = 2;
+}
+
+message GetParametersRequest {
+  RequestHeader header = 1;
+  string node = 2;
+  repeated string names = 3;
+  bool include_descriptors = 4;
+  uint32 timeout_ms = 5;
+}
+
+message GetParametersReply {
+  // In the order of the request; unknown parameters have no value set.
+  repeated Parameter parameters = 1;
+}
+
+message SetParametersRequest {
+  RequestHeader header = 1;
+  string node = 2;
+  repeated Parameter parameters = 3;
+  // The spec's "deadline": how long the Agent waits for the node (0: Agent default).
+  uint32 timeout_ms = 4;
+}
+
+// Result of one parameter (§10.2: success and reason per parameter).
+message SetParameterResult {
+  string name = 1;
+  bool successful = 2;
+  // The node's reason when it rejected the value.
+  string reason = 3;
+  // Set when the Agent itself refused or failed (e.g. PERMISSION_DENIED, whitelist).
+  Error error = 4;
+}
+
+message SetParametersReply {
+  repeated SetParameterResult results = 1;
+}

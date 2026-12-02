@@ -1,0 +1,48 @@
+// The Agent service (spec §6.3). gRPC over HTTP/2 is the V1 transport (§6.1).
+
+syntax = "proto3";
+
+package ros2studio.agent.v1;
+
+import "ros2studio/agent/v1/common.proto";
+import "ros2studio/agent/v1/graph.proto";
+import "ros2studio/agent/v1/metrics.proto";
+import "ros2studio/agent/v1/operations.proto";
+import "ros2studio/agent/v1/parameters.proto";
+import "ros2studio/agent/v1/recording.proto";
+import "ros2studio/agent/v1/session.proto";
+import "ros2studio/agent/v1/subscribe.proto";
+
+service Agent {
+  // Session (§6.2) and heartbeat with the Agent clock (§8.5).
+  rpc Hello(HelloRequest) returns (Welcome);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatReply);
+
+  // Graph snapshot and increments (§10.1).
+  rpc GetGraph(GetGraphRequest) returns (Graph);
+  rpc WatchGraph(WatchGraphRequest) returns (stream GraphDelta);
+
+  // Subscription: Subscribed (with the type definition) first, then message batches.
+  rpc Subscribe(SubscribeRequest) returns (stream SubscribeEvent);
+  rpc GetTypeDefinition(GetTypeDefinitionRequest) returns (TypeDefinition);
+
+  // Parameters (§10.2).
+  rpc GetParameters(GetParametersRequest) returns (GetParametersReply);
+  rpc ListParameters(ListParametersRequest) returns (ListParametersReply);
+  rpc SetParameters(SetParametersRequest) returns (SetParametersReply);
+
+  // Write operations with CDR payloads.
+  rpc Publish(PublishRequest) returns (PublishReply);
+  rpc CallService(CallServiceRequest) returns (CallServiceReply);
+
+  // Robot-side recording (§6.6).
+  rpc StartRecording(StartRecordingRequest) returns (StartRecordingReply);
+  rpc StopRecording(StopRecordingRequest) returns (StopRecordingReply);
+  rpc ListRecordings(ListRecordingsRequest) returns (ListRecordingsReply);
+  rpc FetchRecording(FetchRecordingRequest) returns (stream FileChunk);
+
+  // System metrics, topic statistics, recording status (§6.7).
+  rpc WatchMetrics(WatchMetricsRequest) returns (stream MetricsUpdate);
+  // Resource files such as URDF meshes (§11.4), streamed in chunks.
+  rpc FetchAsset(FetchAssetRequest) returns (stream FileChunk);
+}

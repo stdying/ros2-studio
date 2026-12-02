@@ -35,6 +35,10 @@ pub(crate) enum Error {
     Io { path: String, source: io::Error },
     /// The command must run in a specific build environment (e.g. the Linux build image).
     BuildEnv(&'static str),
+    /// A contract (`proto` / `wit`) or its baseline cannot be parsed.
+    Contract { what: &'static str, detail: String },
+    /// The contract has breaking changes against its baseline.
+    Breaking { what: &'static str, changes: Vec<String> },
 }
 
 impl fmt::Display for Error {
@@ -60,6 +64,14 @@ impl fmt::Display for Error {
             }
             Error::Io { path, source } => write!(f, "{path}: {source}"),
             Error::BuildEnv(hint) => write!(f, "{hint}"),
+            Error::Contract { what, detail } => write!(f, "{what}: {detail}"),
+            Error::Breaking { what, changes } => {
+                writeln!(f, "{what}: {} breaking change(s) against the baseline:", changes.len())?;
+                for c in changes {
+                    writeln!(f, "  {c}")?;
+                }
+                write!(f, "(a breaking change needs a new major version; see `cargo xtask help`)")
+            }
         }
     }
 }

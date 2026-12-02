@@ -1,0 +1,16 @@
+package ros2studio:plugin@1.0.0;
+
+/// Functions the host provides to every plugin. Each call goes through the Service
+/// Broker's capability check (spec §5.4, §12.3); a denied call returns an error.
+interface host {
+    use types.{message, value, level};
+
+    /// Subscribes to a topic (capability `data.read`); returns a subscription id. The
+    /// messages arrive through the world's export (e.g. `on-batch`).
+    subscribe: func(topic: string, max-rate-hz: f32) -> result<u64, string>;
+    /// Runs a Query Engine query (spec §8.1) and returns the matching messages.
+    query: func(spec: string) -> result<list<message>, string>;
+    /// Emits an event on the Broker event bus.
+    emit-event: func(name: string, payload: value);
+    log: func(level: level, text: string);
+}
