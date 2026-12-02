@@ -342,8 +342,9 @@ pub fn link_plugins(qml_files: &[PathBuf], modules: &[&str]) {
     let mut build = cc::Build::new();
     build.cpp(true).std("c++17").include(qt.path("QT_INSTALL_HEADERS")).include(qt.path("QT_INSTALL_HEADERS").join("QtCore"));
     if qt.linker == Linker::Msvc {
-        // Qt's headers check __cplusplus, which MSVC only sets correctly with this flag.
-        build.flag("/Zc:__cplusplus");
+        // Qt's headers require both (qcompilerdetection.h static_asserts /permissive-;
+        // __cplusplus is only correct with /Zc:__cplusplus); cxx-qt-build passes the same.
+        build.flag("/Zc:__cplusplus").flag("/permissive-");
     }
     let objects = build.file(&src).compile_intermediates();
 
