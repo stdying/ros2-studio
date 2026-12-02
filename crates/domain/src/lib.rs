@@ -6,3 +6,6 @@
 //!
 //! Rules: no dependency on other workspace crates, Qt, Protobuf, async runtimes,
 //! networking or Wasmtime. Long-running functions are plain synchronous functions.
+
+pub mod error;
+pub mod msgdef;
