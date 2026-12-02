@@ -7,7 +7,9 @@
 //
 //   * QML plugins: whatever qmlimportscanner finds for our QML files, plus the Controls
 //     style chosen at run time (Fusion, see main.rs);
-//   * other plugins: every plugin in PLUGIN_DIRS (platforms, GL integrations, ...).
+//   * other plugins: every plugin in PLUGIN_DIRS (platforms, GL integrations, input
+//     contexts, ...) except EXCLUDED_PLUGINS. Unlike qt_import_plugins' default this
+//     includes plugins Qt does not mark as default (input methods such as ibus).
 //
 // Plugin class names come from Qt's CMake target files. With a shared Qt this does nothing.
 //
@@ -37,6 +39,11 @@ const PLUGIN_DIRS: &[&str] = &[
     "imageformats",
     "iconengines",
 ];
+
+/// Plugins in PLUGIN_DIRS that are never linked: `qdirect2d` is a second build of the
+/// Windows platform plugin (same QWindows* classes), so it cannot share a binary with
+/// `qwindows` (LNK2005); the app uses `qwindows`.
+const EXCLUDED_PLUGINS: &[&str] = &["qdirect2d"];
 
 /// Imports the app needs that are not written in its QML files.
 const EXTRA_IMPORTS: &str = "import QtQuick.Controls.Fusion\n";
@@ -236,13 +243,22 @@ fn qml_plugins(qt: &Qt, classes: &BTreeMap<String, String>, qml_files: &[PathBuf
     plugins
 }
 
+/// `qdirect2d.lib` (MSVC) / `libqdirect2d.a` named in EXCLUDED_PLUGINS.
+fn excluded_plugin(lib: &Path) -> bool {
+    let stem = lib.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    EXCLUDED_PLUGINS.contains(&stem.strip_prefix("lib").unwrap_or(&stem))
+}
+
 fn other_plugins(qt: &Qt, classes: &BTreeMap<String, String>) -> Vec<Plugin> {
     let mut plugins = Vec::new();
     for dir in PLUGIN_DIRS {
         let Ok(entries) = fs::read_dir(qt.path("QT_INSTALL_PLUGINS").join(dir)) else { continue };
         let ext = if qt.linker == Linker::Msvc { "lib" } else { "a" };
-        let mut libs: Vec<PathBuf> =
-            entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == ext)).collect();
+        let mut libs: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == ext) && !excluded_plugin(p))
+            .collect();
         libs.sort();
         for lib in libs {
             match classes.get(&path_key(&lib)) {
