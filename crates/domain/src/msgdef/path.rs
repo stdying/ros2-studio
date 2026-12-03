@@ -5,7 +5,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use super::types::{Array, FieldType, MessageType};
-use crate::error::ErrorCode;
+use crate::error::{CodedError, ErrorCode};
 
 /// One step of a field path.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -144,8 +144,8 @@ pub enum PathError {
     IndexOutOfRange { at: String, index: u32, len: u32 },
 }
 
-impl PathError {
-    pub fn code(&self) -> ErrorCode {
+impl CodedError for PathError {
+    fn code(&self) -> ErrorCode {
         match self {
             PathError::NoSuchField { .. } => ErrorCode::NotFound,
             PathError::Syntax { .. } | PathError::NotAMessage { .. } | PathError::NotAnArray { .. } | PathError::IndexOutOfRange { .. } => {
@@ -154,7 +154,7 @@ impl PathError {
         }
     }
 
-    pub fn retryable(&self) -> bool {
+    fn retryable(&self) -> bool {
         false
     }
 }

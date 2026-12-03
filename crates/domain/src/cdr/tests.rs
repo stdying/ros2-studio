@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 
 use super::*;
-use crate::error::ErrorCode;
+use crate::error::{CodedError, ErrorCode};
 use crate::msgdef::{MessageType, TypeName, TypeRegistry, MAX_DEPTH};
 
 fn ty(text: &str) -> Arc<MessageType> {

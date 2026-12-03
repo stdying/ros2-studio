@@ -4,6 +4,7 @@ mod support;
 
 use bytes::Bytes;
 use ros2studio_domain::cdr::{decode, decode_with, DecodeError, DecodeLimits, DecodedMessage, DecodedValue};
+use ros2studio_domain::error::CodedError;
 use ros2studio_domain::msgdef::Primitive;
 use support::{definitions, message_type, Writer};
 

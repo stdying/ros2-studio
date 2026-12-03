@@ -35,7 +35,7 @@
 | P1-01 | domain：msg/srv 定义解析与类型树 | P0-01 | 完成 |
 | P1-02 | 🔬 domain：CDR 解码 | P1-01 | 完成 |
 | P1-03 | domain：CDR 编码与对照样本框架 | P1-02 | 未开始 |
-| P1-04 | application 基础设施、领域模型与 Port trait | P0-01 | 未开始 |
+| P1-04 | application 基础设施、领域模型与 Port trait | P0-01 | 完成 |
 | P1-05 | Service Broker | P1-04 | 未开始 |
 | P1-06 | fake-agent、ConnectionService 与 CLI 骨架 | P1-02, P1-05 | 未开始 |
 | P2-01 | 🔬 Agent 骨架：gRPC、握手、心跳、配置 | P0-04 | 未开始 |

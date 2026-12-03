@@ -200,6 +200,7 @@ impl<'r> Resolver<'r> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::CodedError;
     use crate::msgdef::types::{Array, Primitive};
 
     const DELIMITER: &str = "================================================================================";

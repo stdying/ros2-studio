@@ -3,7 +3,7 @@
 use std::fmt;
 
 use super::types::TypeName;
-use crate::error::ErrorCode;
+use crate::error::{CodedError, ErrorCode};
 
 /// A definition text could not be parsed or resolved. Line numbers are 1-based and count
 /// lines of the whole text passed in (dependencies included).
@@ -27,8 +27,8 @@ pub enum DefinitionError {
     Unsupported { line: usize, format: String },
 }
 
-impl DefinitionError {
-    pub fn code(&self) -> ErrorCode {
+impl CodedError for DefinitionError {
+    fn code(&self) -> ErrorCode {
         match self {
             DefinitionError::MissingType { .. } => ErrorCode::NotFound,
             DefinitionError::Conflict { .. } => ErrorCode::AlreadyExists,
@@ -42,10 +42,12 @@ impl DefinitionError {
     }
 
     /// A definition does not change by itself; retrying the same text fails the same way.
-    pub fn retryable(&self) -> bool {
+    fn retryable(&self) -> bool {
         false
     }
+}
 
+impl DefinitionError {
     /// The 1-based line of the text the error is about.
     pub fn line(&self) -> Option<usize> {
         match self {

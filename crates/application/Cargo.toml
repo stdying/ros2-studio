@@ -9,6 +9,15 @@ description = "Service Broker, Core services, Port traits and task/list/testing 
 
 [dependencies]
 ros2studio_domain.workspace = true
+bytes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Background async work (`task::spawn_async`) and its cancellation; the services never await.
+tokio = { workspace = true, features = ["rt"] }
+tokio-util.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

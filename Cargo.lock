@@ -1182,7 +1182,12 @@ dependencies = [
 name = "ros2studio_application"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "ros2studio_domain",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

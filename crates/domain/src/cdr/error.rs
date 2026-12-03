@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::error::ErrorCode;
+use crate::error::{CodedError, ErrorCode};
 use crate::msgdef::TypeName;
 
 /// A CDR payload does not match its type, or exceeds a decoding limit. Offsets are byte
@@ -27,8 +27,8 @@ pub enum DecodeError {
     TooDeep { type_name: TypeName },
 }
 
-impl DecodeError {
-    pub fn code(&self) -> ErrorCode {
+impl CodedError for DecodeError {
+    fn code(&self) -> ErrorCode {
         match self {
             DecodeError::UnsupportedEncapsulation { .. } => ErrorCode::Unimplemented,
             DecodeError::TooManyValues { .. } => ErrorCode::ResourceExhausted,
@@ -42,7 +42,7 @@ impl DecodeError {
     }
 
     /// Decoding the same bytes fails the same way.
-    pub fn retryable(&self) -> bool {
+    fn retryable(&self) -> bool {
         false
     }
 }

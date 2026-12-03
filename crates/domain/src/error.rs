@@ -1,9 +1,9 @@
 //! The unified error codes (spec §7.4).
 //!
-//! Every module of `domain` and `application` has its own error `enum` that maps each
-//! variant to one of these codes through `code()` and says whether retrying can help
-//! through `retryable()`. The codes live here, in the lowest layer, so that `domain`
-//! errors can use them; `application` re-exports them.
+//! Every module of `domain` and `application` has its own error `enum` implementing
+//! [`CodedError`]: `code()` maps each variant to one of these codes and `retryable()` says
+//! whether retrying can help. The codes and the trait live here, in the lowest layer, so
+//! that `domain` errors can use them; `application` re-exports them.
 
 use std::fmt;
 
@@ -61,6 +61,15 @@ impl ErrorCode {
             ErrorCode::Internal => "INTERNAL",
         }
     }
+}
+
+/// The error convention of `domain` and `application` (spec §7.4): one `enum` per module,
+/// each implementing this trait. `Display` is the user-readable text; it never contains
+/// text received from an Agent or a plugin.
+pub trait CodedError: std::error::Error {
+    fn code(&self) -> ErrorCode;
+    /// Whether the same operation may succeed when tried again.
+    fn retryable(&self) -> bool;
 }
 
 impl fmt::Display for ErrorCode {
