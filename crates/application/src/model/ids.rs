@@ -78,6 +78,32 @@ numeric_id!(
     "panel"
 );
 
+numeric_id!(
+    /// An event on the Broker's event bus (spec §5.3).
+    EventId,
+    "event"
+);
+numeric_id!(
+    /// A data stream handed out through the Broker (spec §5.3): one consumer's view of a
+    /// topic.
+    StreamId,
+    "stream"
+);
+numeric_id!(
+    /// An event subscription on the Broker.
+    ListenerId,
+    "listener"
+);
+
+string_id!(
+    /// A registered service (spec §5.1): `data.query`, `monitor.alerts`, ...
+    ServiceId
+);
+string_id!(
+    /// Ties together what one user action causes, from the UI to the Agent's audit log
+    /// (spec §5.3, §14.3).
+    CorrelationId
+);
 string_id!(
     /// A data source (spec §8.2). Stable for the source's configuration (for example
     /// `agent:robot1` or `file:run3`), so Panel bindings in a saved workspace still refer

@@ -16,6 +16,16 @@ pub enum Principal {
     Plugin(PluginId),
 }
 
+impl fmt::Display for Principal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Principal::Builtin(name) => write!(f, "builtin:{name}"),
+            Principal::Panel(id) => write!(f, "{id}"),
+            Principal::Plugin(id) => write!(f, "plugin:{id}"),
+        }
+    }
+}
+
 /// A capability (spec §5.4). Patterns use `*` for any sequence of characters, `/`
 /// included: `data.read(/robot1/*)`.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]

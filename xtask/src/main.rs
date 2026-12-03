@@ -19,6 +19,7 @@ mod metadata;
 mod prepare;
 mod proto;
 mod qt;
+mod services;
 mod util;
 mod wit;
 
@@ -122,13 +123,15 @@ fn no_args(rest: &[String]) -> Result<(), Error> {
 
 // ============================================================================ check / test
 
-/// Runs `cargo metadata` and evaluates the dependency-direction rules (spec §4.3 rule 7).
+/// Runs `cargo metadata` and evaluates the dependency-direction rules (spec §4.3 rule 7),
+/// plus the service-isolation source rule (spec §5, P1-05).
 fn check_dependencies() -> Result<(), Error> {
     println!("$ cargo metadata --format-version 1 --all-features  (dependency-direction check)");
     let text = capture(cargo().args(["metadata", "--format-version", "1", "--all-features"]))?;
-    let violations = deps::check(&Metadata::parse(&text)?);
+    let mut violations = deps::check(&Metadata::parse(&text)?);
+    violations.extend(services::check(&util::root()));
     if violations.is_empty() {
-        println!("dependency directions OK");
+        println!("dependency directions OK (service isolation included)");
         Ok(())
     } else {
         Err(Error::DependencyRules(violations))

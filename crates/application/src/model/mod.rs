@@ -7,7 +7,10 @@ mod security;
 mod source;
 mod workspace;
 
-pub use ids::{ClockDomainId, IdAllocator, NumericId, OpId, PanelInstanceId, PluginId, RobotId, SourceId, SubscriptionId};
+pub use ids::{
+    ClockDomainId, CorrelationId, EventId, IdAllocator, ListenerId, NumericId, OpId, PanelInstanceId, PluginId, RobotId, ServiceId,
+    SourceId, StreamId, SubscriptionId,
+};
 pub use message::{MessageEnvelope, TimeAxis, TimeRange, TimelineMode};
 pub use panel::{PanelBinding, PanelDataPort, PanelDefinition, PanelInstance, PanelState, Provider};
 pub use security::{Capability, InvalidCapability, Principal, Secret, SecretRef};
