@@ -1,0 +1,16 @@
+{
+ "name": "p",
+ "type": 2,
+ "description": "d",
+ "additional_constraints": "",
+ "read_only": true,
+ "dynamic_typing": false,
+ "floating_point_range": [],
+ "integer_range": [
+  {
+   "from_value": 1,
+   "to_value": 10,
+   "step": 1
+  }
+ ]
+}

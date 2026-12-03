@@ -1,40 +1,20 @@
-//! CDR decoding against real ROS 2 payloads, robustness and the no-copy guarantee.
+//! CDR decoding against real ROS 2 payloads, robustness, the no-copy guarantee, and
+//! encode/decode round trips over every fixture type.
 
 mod support;
 
 use bytes::Bytes;
-use ros2studio_domain::cdr::{decode, decode_with, DecodeError, DecodeLimits, DecodedMessage, DecodedValue};
+use ros2studio_domain::cdr::{decode, decode_with, encode, DecodeError, DecodeLimits, DecodedMessage, DecodedValue};
 use ros2studio_domain::error::CodedError;
-use ros2studio_domain::msgdef::Primitive;
-use support::{definitions, message_type, Writer};
+use ros2studio_domain::msgdef::{Array, ElementType, FieldType, Primitive};
+use support::{all_message_types, cdr_sample, cdr_samples, definitions, message_type, message_type_in, Writer};
 
-/// `(type, payload)` serialized by `rclpy.serialization.serialize_message` on ROS 2 Jazzy
-/// (rmw_fastrtps_cpp); the inputs are in the comments of `check_samples`. Padding bytes
-/// carry whatever was in memory, as in real traffic.
-const SAMPLES: &[(&str, &str)] = &[
-    ("std_msgs/Empty", "0001000000620000"),
-    ("std_msgs/String", "0001000003000000686900"),
-    ("std_msgs/Char", "00010000c8620000"),
-    ("std_msgs/Byte", "0001000007620000"),
-    ("std_msgs/Int8MultiArray", "00010000000000000000000003000000ff0280"),
-    ("std_msgs/Int16MultiArray", "00010000000000000000000002000000ffff0200"),
-    ("rcl_interfaces/ParameterValue", "000100000901000000000000fbffffffffffffff000000000000f83f0700000068c3a96c6c6f000003000000010203000200000001000000020000000100000000000000feffffffffffffff0100000000000000000000000000e03f02000000020000006100000003000000626300"),
-    ("rcl_interfaces/ParameterDescriptor", "00010000020000007000026a02000000640000000100000000010000000000000100000001000000000000000a000000000000000100000000000000"),
-    ("sensor_msgs/CameraInfo", "0001000001000000020000000400000063616d00e0010000800200000a000000706c756d625f626f6200000005000000000000009a9999999999b93f9a9999999999c93f333333333333d33f9a9999999999d93f000000000000e03f0000000000000000000000000000f03f000000000000004000000000000008400000000000001040000000000000144000000000000018400000000000001c400000000000002040000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f000000000000f03f0000000000000000000000000000f03f000000000000004000000000000008400000000000001040000000000000144000000000000018400000000000001c40000000000000204000000000000022400000000000002440000000000000264001000000020000000300000004000000050000000600000001"),
-    ("sensor_msgs/LaserScan", "0001000000f1536515cd5b07060000006c617365720000000000c0bf0000c03f8fc2f53c00000000cdcccc3dcdcccc3d0000f04164000000000000000000803e0000003f0000403f0000803f0000a03f0000c03f0000e03f0000004000001040000020400000304000004040000050400000604000007040000080400000884000009040000098400000a0400000a8400000b0400000b8400000c0400000c8400000d0400000d8400000e0400000e8400000f0400000f84000000041000004410000084100000c4100001041000014410000184100001c4100002041000024410000284100002c4100003041000034410000384100003c4100004041000044410000484100004c4100005041000054410000584100005c4100006041000064410000684100006c4100007041000074410000784100007c41000080410000824100008441000086410000884100008a4100008c4100008e41000090410000924100009441000096410000984100009a4100009c4100009e410000a0410000a2410000a4410000a6410000a8410000aa410000ac410000ae410000b0410000b2410000b4410000b6410000b8410000ba410000bc410000be410000c0410000c2410000c4410000c641030000000000803f0000004000004040"),
-    ("sensor_msgs/PointCloud2", "000100000500000006000000060000006c696461720000000100000002000000020000000200000078000000000000000700000001000000020000007900000004000000070000000100000000000000080000001000000010000000000102030405060708090a0b0c0d0e0f01"),
-    ("tf2_msgs/TFMessage", "00010000020000000a00000014000000040000006d617000050000006f646f6d00e3efa6000000000000f03f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f03f0b00000015000000050000006f646f6d00ffffff0a000000626173655f6c696e6b00000000000000000000000000000000000000000004c0000000000000000000000000000000000000000000000000000000000000e03f000000000000f03f"),
-    ("geometry_msgs/PoseWithCovariance", "00010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f03f0000000000000000000000000000f03f000000000000004000000000000008400000000000001040000000000000144000000000000018400000000000001c40000000000000204000000000000022400000000000002440000000000000264000000000000028400000000000002a400000000000002c400000000000002e4000000000000030400000000000003140000000000000324000000000000033400000000000003440000000000000354000000000000036400000000000003740000000000000384000000000000039400000000000003a400000000000003b400000000000003c400000000000003d400000000000003e400000000000003f400000000000004040000000000080404000000000000041400000000000804140"),
-    ("diagnostic_msgs/DiagnosticArray", "000100000300000004000000010000000012b96a0100000002000000060000006d6f746f7200000004000000686f7400030000006d310000010000000500000074656d700000000003000000393000"),
-];
-
-fn hex(text: &str) -> Bytes {
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect::<Vec<u8>>().into()
-}
-
-fn sample(type_name: &str) -> DecodedMessage {
-    let (_, payload) = SAMPLES.iter().find(|(name, _)| *name == type_name).unwrap();
-    decode(&message_type(type_name), &hex(payload)).unwrap_or_else(|e| panic!("{type_name}: {e}"))
+/// The P1-02 cases among the compatibility samples (`tests/fixtures/cdr/jazzy`, written by
+/// `rclpy.serialization.serialize_message` on ROS 2 Jazzy with rmw_fastrtps_cpp; the inputs
+/// are in `agent/tools/cdr_samples.py` and the comments of `check_samples`).
+fn sample(type_name: &str, case: &str) -> DecodedMessage {
+    let raw = cdr_sample("jazzy", type_name, case);
+    decode(&message_type(type_name), &raw.cdr).unwrap_or_else(|e| panic!("{}: {e}", raw.id()))
 }
 
 /// A value by `a.b.c` path through nested messages (test helper).
@@ -74,21 +54,21 @@ fn check_samples() {
     use DecodedValue::{Bool, Float, Int, UInt};
 
     // Empty(): the 1-byte dummy member.
-    assert!(sample("std_msgs/Empty").fields().is_empty());
+    assert!(sample("std_msgs/Empty", "default").fields().is_empty());
     // String(data='hi'), Char(data=200), Byte(data=7)
-    assert_eq!(string(sample("std_msgs/String").field("data").unwrap()), "hi");
-    assert_eq!(sample("std_msgs/Char").field("data"), Some(&UInt(200)));
-    assert_eq!(sample("std_msgs/Byte").field("data"), Some(&UInt(7)));
+    assert_eq!(string(sample("std_msgs/String", "hi").field("data").unwrap()), "hi");
+    assert_eq!(sample("std_msgs/Char", "200").field("data"), Some(&UInt(200)));
+    assert_eq!(sample("std_msgs/Byte", "7").field("data"), Some(&UInt(7)));
     // Int8MultiArray(data=[-1, 2, -128]): a byte array, sliced; Int16MultiArray: expanded.
-    let int8 = sample("std_msgs/Int8MultiArray");
+    let int8 = sample("std_msgs/Int8MultiArray", "values");
     assert!(matches!(int8.field("data"), Some(DecodedValue::Primitives(_))));
     assert_eq!(items(int8.field("data").unwrap()), [Int(-1), Int(2), Int(-128)]);
-    assert_eq!(sample("std_msgs/Int16MultiArray").field("data"), Some(&DecodedValue::Array(vec![Int(-1), Int(2)])));
+    assert_eq!(sample("std_msgs/Int16MultiArray", "values").field("data"), Some(&DecodedValue::Array(vec![Int(-1), Int(2)])));
 
     // ParameterValue(type=9, bool_value=True, integer_value=-5, double_value=1.5,
     //   string_value='héllo', byte_array_value=[1, 2, 3], bool_array_value=[True, False],
     //   integer_array_value=[1, -2], double_array_value=[0.5], string_array_value=['a', 'bc'])
-    let p = sample("rcl_interfaces/ParameterValue");
+    let p = sample("rcl_interfaces/ParameterValue", "all_types");
     assert_eq!(p.field("type"), Some(&UInt(9)));
     assert_eq!(p.field("bool_value"), Some(&Bool(true)));
     assert_eq!(p.field("integer_value"), Some(&Int(-5)));
@@ -103,7 +83,7 @@ fn check_samples() {
 
     // ParameterDescriptor(name='p', type=2, description='d',
     //   integer_range=[IntegerRange(from_value=1, to_value=10, step=1)], read_only=True)
-    let d = sample("rcl_interfaces/ParameterDescriptor");
+    let d = sample("rcl_interfaces/ParameterDescriptor", "integer_range");
     let range = items(d.field("integer_range").unwrap());
     assert_eq!(range, [DecodedValue::Message(vec![Int(1), Int(10), UInt(1)])]);
     assert_eq!(d.field("read_only"), Some(&Bool(true)));
@@ -111,7 +91,7 @@ fn check_samples() {
 
     // CameraInfo(header=(1 s, 2 ns, 'cam'), 480x640, 'plumb_bob', d=[0.1..0.5], k=[0..8],
     //   r=[1]*9, p=[0..11], binning 1/2, roi=(3, 4, 5, 6, do_rectify=True))
-    let c = sample("sensor_msgs/CameraInfo");
+    let c = sample("sensor_msgs/CameraInfo", "plumb_bob");
     assert_eq!((c.header_stamp_ns(), c.header_frame_id()), (Some(1_000_000_002), Some("cam")));
     assert_eq!((c.field("height"), c.field("width")), (Some(&UInt(480)), Some(&UInt(640))));
     assert_eq!(string(c.field("distortion_model").unwrap()), "plumb_bob");
@@ -124,7 +104,7 @@ fn check_samples() {
 
     // LaserScan(header=(1700000000 s, 123456789 ns, 'laser'), angle_min=-1.5, range_max=30,
     //   ranges=[0, 0.25, .. 24.75] (100, sliced), intensities=[1, 2, 3] (expanded))
-    let l = sample("sensor_msgs/LaserScan");
+    let l = sample("sensor_msgs/LaserScan", "100_beams");
     assert_eq!(l.header_stamp_ns(), Some(1_700_000_000_123_456_789));
     assert_eq!(l.header_frame_id(), Some("laser"));
     assert_eq!(l.field("angle_min"), Some(&Float(-1.5)));
@@ -137,7 +117,7 @@ fn check_samples() {
 
     // PointCloud2(header=(5, 6, 'lidar'), 1x2, fields x/y float32, point_step 8, row_step 16,
     //   data=bytes(range(16)), is_dense=True)
-    let pc = sample("sensor_msgs/PointCloud2");
+    let pc = sample("sensor_msgs/PointCloud2", "xy");
     assert_eq!(pc.header_frame_id(), Some("lidar"));
     let fields = items(pc.field("fields").unwrap());
     assert_eq!(fields[1], DecodedValue::Message(vec![DecodedValue::String("y".into()), UInt(4), UInt(7), UInt(1)]));
@@ -146,7 +126,7 @@ fn check_samples() {
     assert_eq!(pc.field("is_dense"), Some(&Bool(true)));
 
     // TFMessage([(10 s, 20 ns, 'map' -> 'odom', x=1, w=1), (11, 21, 'odom' -> 'base_link', y=-2.5, z=0.5)])
-    let tf = sample("tf2_msgs/TFMessage");
+    let tf = sample("tf2_msgs/TFMessage", "two_transforms");
     assert_eq!(tf.header_stamp_ns(), None, "no top-level header");
     let transforms = items(tf.field("transforms").unwrap());
     assert_eq!(transforms.len(), 2);
@@ -158,12 +138,12 @@ fn check_samples() {
     assert_eq!(transform[1], DecodedValue::Message(vec![Float(0.0), Float(0.0), Float(0.5), Float(1.0)]));
 
     // PoseWithCovariance(covariance=[0..35]): float64[36], not above the threshold: expanded.
-    let pose = sample("geometry_msgs/PoseWithCovariance");
+    let pose = sample("geometry_msgs/PoseWithCovariance", "covariance");
     assert_eq!(items(pose.field("covariance").unwrap())[35], Float(35.0));
     assert!(matches!(pose.field("covariance"), Some(DecodedValue::Array(_))));
 
     // DiagnosticArray(header=(3, 4, ''), [Status(level=2, 'motor', 'hot', 'm1', [('temp', '90')])])
-    let diag = sample("diagnostic_msgs/DiagnosticArray");
+    let diag = sample("diagnostic_msgs/DiagnosticArray", "one_status");
     assert_eq!((diag.header_stamp_ns(), diag.header_frame_id()), (Some(3_000_000_004), Some("")));
     let status = items(diag.field("status").unwrap());
     let DecodedValue::Message(status) = &status[0] else { panic!() };
@@ -216,14 +196,14 @@ impl Rng {
 
 #[test]
 fn truncated_samples_fail_cleanly() {
-    for (type_name, payload) in SAMPLES {
-        let ty = message_type(type_name);
-        let full = hex(payload);
+    for raw in cdr_samples() {
+        let ty = message_type_in(&raw.distro, &raw.type_name);
+        let full = raw.cdr.clone();
         // Every prefix decodes or fails; none panics. Prefixes that cut a value fail.
         for len in 0..full.len() {
             let _ = decode(&ty, &full.slice(..len));
         }
-        assert!(decode(&ty, &full.slice(..full.len() / 2)).is_err() || full.len() < 16, "{type_name}");
+        assert!(decode(&ty, &full.slice(..full.len() / 2)).is_err() || full.len() < 16, "{}", raw.id());
     }
 }
 
@@ -248,9 +228,9 @@ fn random_bytes_never_panic() {
 #[test]
 fn mutated_samples_never_panic() {
     let mut rng = Rng(42);
-    for (type_name, payload) in SAMPLES {
-        let ty = message_type(type_name);
-        let original = hex(payload).to_vec();
+    for raw in cdr_samples() {
+        let ty = message_type_in(&raw.distro, &raw.type_name);
+        let original = raw.cdr.to_vec();
         for _ in 0..2_000 {
             let mut bytes = original.clone();
             for _ in 0..=rng.below(4) {
@@ -298,4 +278,96 @@ fn every_fixture_type_decodes_its_zero_payload() {
         payload.resize(4 + 64 * 1024, 0);
         decode(&ty, &Bytes::from(payload)).unwrap_or_else(|e| panic!("{package}/{name}: {e}"));
     }
+}
+
+/// A random value of `ty`: arrays of up to 4 elements (sometimes 70 primitives, to cross
+/// the slicing threshold), strings of mixed scripts within their bounds, finite floats.
+fn random_value(ty: &FieldType, rng: &mut Rng) -> DecodedValue {
+    let Some(array) = ty.array else {
+        return random_element(&ty.element, rng);
+    };
+    let len = match array {
+        Array::Fixed(n) => n as usize,
+        Array::Bounded(bound) => rng.below(bound.min(4) as usize + 1),
+        Array::Unbounded if matches!(ty.element, ElementType::Primitive(_)) && rng.below(4) == 0 => 70,
+        Array::Unbounded => rng.below(5),
+    };
+    DecodedValue::Array((0..len).map(|_| random_element(&ty.element, rng)).collect())
+}
+
+fn random_element(element: &ElementType, rng: &mut Rng) -> DecodedValue {
+    use DecodedValue::{Bool, Float, Int, UInt};
+    match element {
+        ElementType::Primitive(p) => {
+            let bits = rng.next();
+            match p {
+                Primitive::Bool => Bool(bits & 1 == 1),
+                Primitive::Byte | Primitive::Char | Primitive::UInt8 => UInt(u64::from(bits as u8)),
+                Primitive::UInt16 => UInt(u64::from(bits as u16)),
+                Primitive::UInt32 => UInt(u64::from(bits as u32)),
+                Primitive::UInt64 => UInt(bits),
+                Primitive::Int8 => Int(i64::from(bits as i8)),
+                Primitive::Int16 => Int(i64::from(bits as i16)),
+                Primitive::Int32 => Int(i64::from(bits as i32)),
+                Primitive::Int64 => Int(bits as i64),
+                Primitive::Float32 => Float(Some(f32::from_bits(bits as u32)).filter(|f| !f.is_nan()).map_or(0.5, f64::from)),
+                Primitive::Float64 => Float(Some(f64::from_bits(bits)).filter(|f| !f.is_nan()).unwrap_or(0.5)),
+            }
+        }
+        ElementType::String { wide, bound } => {
+            const CHARS: [char; 8] = ['a', 'Z', '0', ' ', '\t', 'é', '中', '😀'];
+            let mut text = String::new();
+            for _ in 0..rng.below(9) {
+                let c = CHARS[rng.below(CHARS.len())];
+                let len = if *wide { text.encode_utf16().count() + c.len_utf16() } else { text.len() + c.len_utf8() };
+                if bound.is_none_or(|b| len <= b as usize) {
+                    text.push(c);
+                }
+            }
+            DecodedValue::String(text)
+        }
+        ElementType::Message(m) => DecodedValue::Message(m.fields.iter().map(|f| random_value(&f.ty, rng)).collect()),
+    }
+}
+
+/// Values with every sliced primitive array expanded, so both forms compare equal.
+fn expand(value: &DecodedValue) -> DecodedValue {
+    match value {
+        DecodedValue::Primitives(items) => DecodedValue::Array(items.iter().collect()),
+        DecodedValue::Array(items) => DecodedValue::Array(items.iter().map(expand).collect()),
+        DecodedValue::Message(fields) => DecodedValue::Message(fields.iter().map(expand).collect()),
+        other => other.clone(),
+    }
+}
+
+#[test]
+fn every_fixture_type_round_trips() {
+    let types = all_message_types();
+    assert_eq!(types.len(), 147 + 2 * 24);
+    let mut rng = Rng(7);
+    for ty in &types {
+        // Defaults decode back exactly, in the same (sliced or expanded) form.
+        let default = DecodedMessage::default_of(ty);
+        let bytes = Bytes::from(encode(&default).unwrap_or_else(|e| panic!("{}: {e}", ty.name)));
+        assert_eq!(decode(ty, &bytes).unwrap(), default, "{}", ty.name);
+
+        for _ in 0..20 {
+            let fields: Vec<_> = ty.fields.iter().map(|f| random_value(&f.ty, &mut rng)).collect();
+            let message = DecodedMessage::new(ty.clone(), fields);
+            let bytes = Bytes::from(encode(&message).unwrap_or_else(|e| panic!("{}: {e}", ty.name)));
+            let decoded = decode(ty, &bytes).unwrap_or_else(|e| panic!("{}: {e}", ty.name));
+            assert_eq!(decoded.fields().iter().map(expand).collect::<Vec<_>>(), message.fields(), "{}", ty.name);
+            // Re-encoding the decoded form (sliced arrays copied as a whole) gives the same bytes.
+            assert_eq!(encode(&decoded).unwrap(), bytes, "{}", ty.name);
+        }
+    }
+}
+
+#[test]
+fn encoding_a_megabyte_point_cloud() {
+    let ty = message_type("sensor_msgs/PointCloud2");
+    let data: Vec<u8> = (0..1 << 20).map(|i| i as u8).collect();
+    let payload = point_cloud(&data);
+    let decoded = decode(&ty, &payload).unwrap();
+    assert_eq!(encode(&decoded).unwrap(), payload);
 }

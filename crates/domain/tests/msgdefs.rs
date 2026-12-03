@@ -45,7 +45,7 @@ fn every_message_and_service_parses_from_its_full_text() {
     for package in PACKAGES {
         assert!(messages.keys().chain(services.keys()).any(|(p, _)| p == package), "no fixtures for {package}");
     }
-    assert_eq!(parsed, (134, 21), "(messages, services) parsed");
+    assert_eq!(parsed, (147, 24), "(messages, services) parsed");
 }
 
 #[test]
@@ -62,8 +62,8 @@ fn one_registry_accepts_definitions_without_dependencies() {
     for ((package, name), definition) in definitions("srv") {
         registry.add_service(&format!("{package}/{name}"), &definition).unwrap();
     }
-    assert_eq!(registry.messages().count(), 134 + 2 * 21);
-    assert_eq!(registry.services().count(), 21);
+    assert_eq!(registry.messages().count(), 147 + 2 * 24);
+    assert_eq!(registry.services().count(), 24);
 
     // A full text agrees with what the registry already has and shares its instances.
     let text = full_text(&messages, "sensor_msgs", &messages[&("sensor_msgs".into(), "Image".into())]);

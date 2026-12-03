@@ -152,3 +152,147 @@ fn deep_types_are_rejected() {
     let err = decode(&t, &payload(LE, &[0; 8])).unwrap_err();
     assert!(matches!(err, DecodeError::TooDeep { .. }), "{err:?}");
 }
+
+// --- Encoding ---
+
+fn message(t: &Arc<MessageType>, fields: Vec<DecodedValue>) -> DecodedMessage {
+    DecodedMessage::new(Arc::clone(t), fields)
+}
+
+fn string(s: &str) -> DecodedValue {
+    DecodedValue::String(s.into())
+}
+
+#[test]
+fn encoding_lays_out_values_as_the_decoder_reads_them() {
+    use DecodedValue::{Float, UInt};
+    let t = ty("uint8 a\nfloat64 b\nuint8 c\nuint16 d\nstring s\nwstring w");
+    let m = message(&t, vec![UInt(1), Float(2.0), UInt(3), UInt(4), string("hi"), string("hé😀")]);
+    let mut body = vec![1, 0, 0, 0, 0, 0, 0, 0];
+    body.extend_from_slice(&2.0f64.to_le_bytes());
+    body.extend_from_slice(&[3, 0, 4, 0, 3, 0, 0, 0, b'h', b'i', 0, 0]);
+    body.extend_from_slice(&[4, 0, 0, 0]);
+    for unit in [0x68u32, 0xe9, 0xd83d, 0xde00] {
+        body.extend_from_slice(&unit.to_le_bytes());
+    }
+    let bytes = encode(&m).unwrap();
+    assert_eq!(bytes, payload(LE, &body).to_vec());
+    assert_eq!(decode(&t, &Bytes::from(bytes)).unwrap(), m);
+
+    // Empty messages take one byte; nothing follows the last value.
+    let t = TypeRegistry::new()
+        .add_message(
+            "pkg/T",
+            "Empty[] e\nint32 x\n================================================================================\nMSG: pkg/Empty\n",
+        )
+        .unwrap();
+    let m = message(&t, vec![DecodedValue::Array(vec![DecodedValue::Message(vec![]); 2]), DecodedValue::Int(9)]);
+    assert_eq!(encode(&m).unwrap(), payload(LE, &[2, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0]).to_vec());
+}
+
+#[test]
+fn encoding_checks_values_against_the_type() {
+    use DecodedValue::{Array, Bool, Float, Int, UInt};
+    let t = TypeRegistry::new()
+        .add_message(
+            "pkg/T",
+            "uint8 a\nInner[] items\n================================================================================\nMSG: pkg/Inner\nstring name\nint8 v",
+        )
+        .unwrap();
+    let encode_items = |items: Vec<DecodedValue>| encode(&message(&t, vec![UInt(1), Array(items)]));
+    let inner = |name: DecodedValue, v: DecodedValue| DecodedValue::Message(vec![name, v]);
+
+    assert!(encode_items(vec![inner(string("a"), Int(-1))]).is_ok());
+    let err = encode_items(vec![inner(string("a"), Int(0)), inner(UInt(5), Int(0))]).unwrap_err();
+    assert_eq!(err, EncodeError::TypeMismatch { path: "items[1].name".into(), expected: "string".into() });
+    assert_eq!(err.to_string(), "`items[1].name` is not a `string` value");
+    assert_eq!((err.code(), err.retryable()), (ErrorCode::InvalidArgument, false));
+    let err = encode_items(vec![inner(string("a"), UInt(128))]).unwrap_err();
+    assert_eq!(err, EncodeError::OutOfRange { path: "items[0].v".into(), ty: crate::msgdef::Primitive::Int8 });
+    let err = encode_items(vec![DecodedValue::Message(vec![string("a")])]).unwrap_err();
+    assert_eq!(err, EncodeError::FieldCount { path: "items[0]".into(), expected: 2, actual: 1 });
+    let err = encode_items(vec![inner(string("a\0b"), Int(0))]).unwrap_err();
+    assert_eq!(err, EncodeError::NulInString { path: "items[0].name".into() });
+    let err = encode(&message(&t, vec![UInt(1)])).unwrap_err();
+    assert_eq!(err.to_string(), "the message has 1 values for 2 fields");
+    let err = encode(&message(&t, vec![UInt(1), string("x")])).unwrap_err();
+    assert_eq!(err, EncodeError::TypeMismatch { path: "items".into(), expected: "pkg/Inner[]".into() });
+
+    // Ranges, array lengths and bounds.
+    let t = ty("uint8 u\nfloat32 f\nfloat64[2] fixed\nint32[<=2] bounded\nstring<=2 s\nwstring<=1 w\nbool b");
+    let ok = vec![UInt(0), Float(0.0), Array(vec![Float(0.0); 2]), Array(vec![]), string(""), string(""), Bool(false)];
+    let with = |index: usize, value: DecodedValue| {
+        let mut fields = ok.clone();
+        fields[index] = value;
+        encode(&message(&t, fields))
+    };
+    assert!(with(0, Int(255)).is_ok(), "integers of either sign kind are accepted in range");
+    assert!(with(1, Float(f64::INFINITY)).is_ok() && with(1, Int(3)).is_ok());
+    assert_eq!(with(0, Int(256)), Err(EncodeError::OutOfRange { path: "u".into(), ty: crate::msgdef::Primitive::UInt8 }));
+    assert_eq!(with(0, Int(-1)), Err(EncodeError::OutOfRange { path: "u".into(), ty: crate::msgdef::Primitive::UInt8 }));
+    assert_eq!(with(0, Float(1.0)), Err(EncodeError::TypeMismatch { path: "u".into(), expected: "uint8".into() }));
+    assert_eq!(with(1, Float(1e39)), Err(EncodeError::OutOfRange { path: "f".into(), ty: crate::msgdef::Primitive::Float32 }));
+    assert_eq!(with(2, Array(vec![Float(0.0)])), Err(EncodeError::WrongLength { path: "fixed".into(), len: 1, expected: 2 }));
+    assert_eq!(with(3, Array(vec![Int(0); 3])), Err(EncodeError::BoundExceeded { path: "bounded".into(), len: 3, bound: 2 }));
+    assert_eq!(with(4, string("abc")), Err(EncodeError::BoundExceeded { path: "s".into(), len: 3, bound: 2 }));
+    // One character, two UTF-16 code units.
+    assert_eq!(with(5, string("😀")), Err(EncodeError::BoundExceeded { path: "w".into(), len: 2, bound: 1 }));
+    assert_eq!(with(6, Int(1)), Err(EncodeError::TypeMismatch { path: "b".into(), expected: "bool".into() }));
+}
+
+#[test]
+fn sliced_arrays_are_re_encoded_little_endian() {
+    // A big-endian `int32[]` above the threshold, sliced by the decoder, encodes little-endian.
+    let t = ty("int32[] big\nuint8[] bytes");
+    let n = SLICE_THRESHOLD as i32 + 1;
+    let mut body = (n as u32).to_be_bytes().to_vec();
+    for i in 0..n {
+        body.extend_from_slice(&(-i).to_be_bytes());
+    }
+    body.extend_from_slice(&[0, 0, 0, 2, 7, 8]);
+    let decoded = decode(&t, &payload(BE, &body)).unwrap();
+    let bytes = Bytes::from(encode(&decoded).unwrap());
+    let again = decode(&t, &bytes).unwrap();
+    let DecodedValue::Primitives(big) = &again.fields()[0] else { panic!("not sliced") };
+    assert!(!big.is_big_endian());
+    assert_eq!(big.iter().collect::<Vec<_>>(), (0..n).map(|i| DecodedValue::Int(i64::from(-i))).collect::<Vec<_>>());
+
+    // A slice of another primitive is converted element by element, with range checks.
+    let int8 = decode(&ty("int8[] v"), &payload(LE, &[2, 0, 0, 0, 1, 0xff])).unwrap();
+    let as_uint8 = message(&t, vec![DecodedValue::Array(vec![]), int8.fields()[0].clone()]);
+    assert_eq!(encode(&as_uint8), Err(EncodeError::OutOfRange { path: "bytes[1]".into(), ty: crate::msgdef::Primitive::UInt8 }));
+}
+
+#[test]
+fn default_values_follow_the_definition() {
+    use DecodedValue::{Array, Bool, Float, Int, UInt};
+    let t = TypeRegistry::new()
+        .add_message(
+            "pkg/T",
+            "float64 w 1.0\nfloat32 f 0.1\nint32[3] a [1, 2, 3]\nuint8[2] b\nstring s 'x'\nstring[] names ['n']\n\
+             bool[2] flags\nInner inner\nInner[2] inners\nint16[] none\n\
+             ================================================================================\nMSG: pkg/Inner\nint8 v -3",
+        )
+        .unwrap();
+    let m = DecodedMessage::default_of(&t);
+    let inner = DecodedValue::Message(vec![Int(-3)]);
+    let f = &m.fields();
+    assert_eq!(f[0], Float(1.0));
+    // float32 defaults hold the nearest float32, as decoding returns them.
+    assert_eq!(f[1], Float(f64::from(0.1f32)));
+    assert_eq!(f[2], Array(vec![Int(1), Int(2), Int(3)]));
+    assert!(matches!(&f[3], DecodedValue::Primitives(b) if b.iter().collect::<Vec<_>>() == [UInt(0), UInt(0)]));
+    assert_eq!(
+        f[4..],
+        [string("x"), Array(vec![string("n")]), Array(vec![Bool(false); 2]), inner.clone(), Array(vec![inner; 2]), Array(vec![])]
+    );
+    // The default is in the form decoding produces: the round trip is exact.
+    assert_eq!(decode(&t, &Bytes::from(encode(&m).unwrap())).unwrap(), m);
+
+    let byte_seq = crate::msgdef::FieldType {
+        element: crate::msgdef::ElementType::Primitive(crate::msgdef::Primitive::Byte),
+        array: Some(crate::msgdef::Array::Unbounded),
+    };
+    assert!(matches!(DecodedValue::default_of(&byte_seq), DecodedValue::Primitives(p) if p.is_empty()));
+    assert_eq!(DecodedValue::default_of(&byte_seq.element_type()), UInt(0));
+}

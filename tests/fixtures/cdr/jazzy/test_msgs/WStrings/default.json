@@ -1,0 +1,13 @@
+{
+ "wstring_value": "",
+ "wstring_value_default1": "Hello world!",
+ "wstring_value_default2": "Hellö wörld!",
+ "wstring_value_default3": "ハローワールド",
+ "array_of_wstrings": [
+  "",
+  "",
+  ""
+ ],
+ "bounded_sequence_of_wstrings": [],
+ "unbounded_sequence_of_wstrings": []
+}

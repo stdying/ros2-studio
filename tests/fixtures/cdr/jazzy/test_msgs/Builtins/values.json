@@ -1,0 +1,10 @@
+{
+ "duration_value": {
+  "sec": -1,
+  "nanosec": 5
+ },
+ "time_value": {
+  "sec": 7,
+  "nanosec": 999999999
+ }
+}

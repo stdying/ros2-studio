@@ -1,0 +1,84 @@
+{
+ "bool_values": [],
+ "byte_values": [],
+ "char_values": [],
+ "float32_values": [],
+ "float64_values": [],
+ "int8_values": [],
+ "uint8_values": [],
+ "int16_values": [],
+ "uint16_values": [],
+ "int32_values": [],
+ "uint32_values": [],
+ "int64_values": [],
+ "uint64_values": [],
+ "basic_types_values": [],
+ "constants_values": [],
+ "defaults_values": [],
+ "bool_values_default": [
+  false,
+  true,
+  false
+ ],
+ "byte_values_default": [
+  0,
+  1,
+  255
+ ],
+ "char_values_default": [
+  0,
+  1,
+  127
+ ],
+ "float32_values_default": [
+  1.125,
+  0.0,
+  -1.125
+ ],
+ "float64_values_default": [
+  3.1415,
+  0.0,
+  -3.1415
+ ],
+ "int8_values_default": [
+  0,
+  127,
+  -128
+ ],
+ "uint8_values_default": [
+  0,
+  1,
+  255
+ ],
+ "int16_values_default": [
+  0,
+  32767,
+  -32768
+ ],
+ "uint16_values_default": [
+  0,
+  1,
+  65535
+ ],
+ "int32_values_default": [
+  0,
+  2147483647,
+  -2147483648
+ ],
+ "uint32_values_default": [
+  0,
+  1,
+  4294967295
+ ],
+ "int64_values_default": [
+  0,
+  9223372036854775807,
+  -9223372036854775808
+ ],
+ "uint64_values_default": [
+  0,
+  1,
+  18446744073709551615
+ ],
+ "alignment_check": 0
+}

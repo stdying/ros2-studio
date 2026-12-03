@@ -1,9 +1,9 @@
-//! Errors of CDR decoding.
+//! Errors of CDR decoding and encoding.
 
 use std::fmt;
 
 use crate::error::{CodedError, ErrorCode};
-use crate::msgdef::TypeName;
+use crate::msgdef::{Primitive, TypeName};
 
 /// A CDR payload does not match its type, or exceeds a decoding limit. Offsets are byte
 /// positions in the whole payload (encapsulation header included).
@@ -65,3 +65,54 @@ impl fmt::Display for DecodeError {
 }
 
 impl std::error::Error for DecodeError {}
+
+/// A value does not fit the message type it is encoded as. `path` names the offending
+/// value (`transforms[1].header.frame_id`; empty for the message itself).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum EncodeError {
+    /// The value has another shape than the type (`expected` is the type as written in
+    /// definitions, e.g. `float64[]`).
+    TypeMismatch { path: String, expected: String },
+    /// A message value with the wrong number of fields.
+    FieldCount { path: String, expected: usize, actual: usize },
+    /// A number outside the range of its type.
+    OutOfRange { path: String, ty: Primitive },
+    /// A fixed-size array with another number of elements.
+    WrongLength { path: String, len: usize, expected: u32 },
+    /// A bounded array or string longer than its bound (strings: bytes for `string`, UTF-16
+    /// code units for `wstring`).
+    BoundExceeded { path: String, len: usize, bound: u32 },
+    /// A string containing NUL, which C and C++ readers would cut off.
+    NulInString { path: String },
+}
+
+impl CodedError for EncodeError {
+    fn code(&self) -> ErrorCode {
+        ErrorCode::InvalidArgument
+    }
+
+    /// The same value fails the same way.
+    fn retryable(&self) -> bool {
+        false
+    }
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let at = |path: &str| if path.is_empty() { "the message".to_owned() } else { format!("`{path}`") };
+        match self {
+            EncodeError::TypeMismatch { path, expected } => write!(f, "{} is not a `{expected}` value", at(path)),
+            EncodeError::FieldCount { path, expected, actual } => {
+                write!(f, "{} has {actual} values for {expected} fields", at(path))
+            }
+            EncodeError::OutOfRange { path, ty } => write!(f, "{} is out of the range of `{}`", at(path), ty.name()),
+            EncodeError::WrongLength { path, len, expected } => {
+                write!(f, "{} has {len} elements instead of {expected}", at(path))
+            }
+            EncodeError::BoundExceeded { path, len, bound } => write!(f, "{} has length {len}, more than {bound}", at(path)),
+            EncodeError::NulInString { path } => write!(f, "{} contains a NUL character", at(path)),
+        }
+    }
+}
+
+impl std::error::Error for EncodeError {}

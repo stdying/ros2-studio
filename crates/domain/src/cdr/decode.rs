@@ -5,9 +5,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 
 use super::error::DecodeError;
-use super::value::{read_primitive, DecodedMessage, DecodedValue, PrimitiveArray};
+use super::value::{is_byte_like, read_primitive, DecodedMessage, DecodedValue, PrimitiveArray};
 use super::{DecodeLimits, SLICE_THRESHOLD};
-use crate::msgdef::{Array, ElementType, FieldType, MessageType, Primitive, MAX_DEPTH};
+use crate::msgdef::{Array, ElementType, FieldType, MessageType, MAX_DEPTH};
 
 /// Size of the encapsulation header; alignment is relative to the end of it.
 const HEADER: usize = 4;
@@ -178,10 +178,6 @@ impl Reader<'_> {
     fn length(&mut self) -> Result<u32, DecodeError> {
         self.u32()
     }
-}
-
-fn is_byte_like(p: Primitive) -> bool {
-    matches!(p, Primitive::Byte | Primitive::Char | Primitive::Int8 | Primitive::UInt8)
 }
 
 fn check_bound(offset: usize, len: usize, bound: Option<u32>) -> Result<(), DecodeError> {

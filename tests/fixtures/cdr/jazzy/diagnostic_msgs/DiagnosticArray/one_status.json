@@ -1,0 +1,23 @@
+{
+ "header": {
+  "stamp": {
+   "sec": 3,
+   "nanosec": 4
+  },
+  "frame_id": ""
+ },
+ "status": [
+  {
+   "level": 2,
+   "name": "motor",
+   "message": "hot",
+   "hardware_id": "m1",
+   "values": [
+    {
+     "key": "temp",
+     "value": "90"
+    }
+   ]
+  }
+ ]
+}

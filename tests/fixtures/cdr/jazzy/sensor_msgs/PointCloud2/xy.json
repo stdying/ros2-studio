@@ -1,0 +1,47 @@
+{
+ "header": {
+  "stamp": {
+   "sec": 5,
+   "nanosec": 6
+  },
+  "frame_id": "lidar"
+ },
+ "height": 1,
+ "width": 2,
+ "fields": [
+  {
+   "name": "x",
+   "offset": 0,
+   "datatype": 7,
+   "count": 1
+  },
+  {
+   "name": "y",
+   "offset": 4,
+   "datatype": 7,
+   "count": 1
+  }
+ ],
+ "is_bigendian": false,
+ "point_step": 8,
+ "row_step": 16,
+ "data": [
+  0,
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15
+ ],
+ "is_dense": true
+}

@@ -1,17 +1,21 @@
-//! CDR decoding of ROS 2 messages into a dynamic value tree (spec §8.3).
+//! CDR decoding of ROS 2 messages into a dynamic value tree, and encoding back (spec
+//! §8.3).
 //!
-//! Input is a serialized message as it travels between ROS nodes, is recorded by rosbag2
+//! A serialized message is what travels between ROS nodes, is recorded by rosbag2
 //! and MCAP, and is forwarded by the Agent: a 4-byte encapsulation header followed by an
-//! XCDR1 (plain CDR) body in either byte order. The type comes from
-//! [`msgdef`](crate::msgdef). Decoding is a plain synchronous function; a failure only
-//! affects that message (spec §14.2-3).
+//! XCDR1 (plain CDR) body. [`decode`] reads either byte order; [`encode`] writes
+//! little-endian, as rclcpp does on every supported platform (publishing and Service calls,
+//! spec §10.2). The type comes from [`msgdef`](crate::msgdef). Both are plain synchronous
+//! functions; a failure only affects that message (spec §14.2-3).
 
 mod decode;
+mod encode;
 mod error;
 mod value;
 
 pub use decode::{decode, decode_with};
-pub use error::DecodeError;
+pub use encode::encode;
+pub use error::{DecodeError, EncodeError};
 pub use value::{DecodedMessage, DecodedValue, PrimitiveArray};
 
 /// Primitive arrays with more elements than this are kept as slices of the received
@@ -34,5 +38,7 @@ impl Default for DecodeLimits {
     }
 }
 
+#[cfg(test)]
+mod samples;
 #[cfg(test)]
 mod tests;

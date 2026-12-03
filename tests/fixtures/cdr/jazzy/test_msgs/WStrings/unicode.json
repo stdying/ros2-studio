@@ -1,0 +1,18 @@
+{
+ "wstring_value": "hé😀",
+ "wstring_value_default1": "Hello world!",
+ "wstring_value_default2": "Hellö wörld!",
+ "wstring_value_default3": "ハローワールド",
+ "array_of_wstrings": [
+  "a",
+  "中",
+  "😀"
+ ],
+ "bounded_sequence_of_wstrings": [
+  "x"
+ ],
+ "unbounded_sequence_of_wstrings": [
+  "",
+  "yz"
+ ]
+}

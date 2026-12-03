@@ -1,0 +1,27 @@
+{
+ "type": 9,
+ "bool_value": true,
+ "integer_value": -5,
+ "double_value": 1.5,
+ "string_value": "héllo",
+ "byte_array_value": [
+  1,
+  2,
+  3
+ ],
+ "bool_array_value": [
+  true,
+  false
+ ],
+ "integer_array_value": [
+  1,
+  -2
+ ],
+ "double_array_value": [
+  0.5
+ ],
+ "string_array_value": [
+  "a",
+  "bc"
+ ]
+}

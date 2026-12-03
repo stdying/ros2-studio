@@ -1,0 +1,15 @@
+{
+ "bool_value": true,
+ "byte_value": 255,
+ "char_value": 255,
+ "float32_value": 3.4028234663852886e+38,
+ "float64_value": 1.7976931348623157e+308,
+ "int8_value": 127,
+ "uint8_value": 255,
+ "int16_value": 32767,
+ "uint16_value": 65535,
+ "int32_value": 2147483647,
+ "uint32_value": 4294967295,
+ "int64_value": 9223372036854775807,
+ "uint64_value": 18446744073709551615
+}

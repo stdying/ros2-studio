@@ -1,0 +1,14 @@
+{
+ "string_value": "tab\t\"quote\" ü",
+ "string_value_default1": "Hello world!",
+ "string_value_default2": "Hello'world!",
+ "string_value_default3": "Hello\"world!",
+ "string_value_default4": "Hello'world!",
+ "string_value_default5": "Hello\"world!",
+ "bounded_string_value": "xxxxxxxxxxxxxxxxxxxxxx",
+ "bounded_string_value_default1": "Hello world!",
+ "bounded_string_value_default2": "Hello'world!",
+ "bounded_string_value_default3": "Hello\"world!",
+ "bounded_string_value_default4": "Hello'world!",
+ "bounded_string_value_default5": "Hello\"world!"
+}

@@ -4,9 +4,12 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use crate::msgdef::{MessageType, Primitive};
+use super::SLICE_THRESHOLD;
+use crate::msgdef::{Array, DefaultValue, ElementType, Field, FieldType, MessageType, Primitive, Value};
 
-/// A decoded message: the values of its type's fields, in field order.
+/// A message value: the values of its type's fields, in field order. Produced by
+/// [`decode`](super::decode), and built (from [`default_of`](Self::default_of) or
+/// [`new`](Self::new)) to be [`encode`](super::encode)d.
 #[derive(Clone, PartialEq, Debug)]
 pub struct DecodedMessage {
     ty: Arc<MessageType>,
@@ -14,8 +17,18 @@ pub struct DecodedMessage {
 }
 
 impl DecodedMessage {
-    pub(crate) fn new(ty: Arc<MessageType>, fields: Vec<DecodedValue>) -> DecodedMessage {
+    /// A message of type `ty` with the given field values. The values are not checked
+    /// against the type here; [`encode`](super::encode) checks them.
+    pub fn new(ty: Arc<MessageType>, fields: Vec<DecodedValue>) -> DecodedMessage {
         DecodedMessage { ty, fields }
+    }
+
+    /// A message of type `ty` with every field at its default: the default of the
+    /// definition if it has one (`float64 w 1.0`), otherwise zero, `false`, empty strings and
+    /// sequences, and fixed arrays of defaults. This is what rosidl-generated code
+    /// constructs.
+    pub fn default_of(ty: &Arc<MessageType>) -> DecodedMessage {
+        DecodedMessage::new(Arc::clone(ty), default_fields(ty))
     }
 
     pub fn message_type(&self) -> &Arc<MessageType> {
@@ -63,6 +76,54 @@ impl DecodedMessage {
     }
 }
 
+/// The default values of the fields of `ty`.
+fn default_fields(ty: &MessageType) -> Vec<DecodedValue> {
+    ty.fields.iter().map(field_default).collect()
+}
+
+fn field_default(field: &Field) -> DecodedValue {
+    match (&field.default, &field.ty.element) {
+        (Some(DefaultValue::Scalar(value)), element) => from_definition(element, value),
+        (Some(DefaultValue::Array(values)), ElementType::Primitive(p)) => {
+            primitive_array(*p, values.iter().map(|v| from_definition(&field.ty.element, v)).collect())
+        }
+        (Some(DefaultValue::Array(values)), element) => DecodedValue::Array(values.iter().map(|v| from_definition(element, v)).collect()),
+        (None, _) => DecodedValue::default_of(&field.ty),
+    }
+}
+
+/// A constant or default of the definition as a value of `element`.
+fn from_definition(element: &ElementType, value: &Value) -> DecodedValue {
+    match value {
+        Value::Bool(b) => DecodedValue::Bool(*b),
+        Value::Int(i) => DecodedValue::Int(*i),
+        Value::UInt(u) => DecodedValue::UInt(*u),
+        // A float32 holds the nearest float32, as the decoder would return it.
+        Value::Float(f) if *element == ElementType::Primitive(Primitive::Float32) => DecodedValue::Float(f64::from(*f as f32)),
+        Value::Float(f) => DecodedValue::Float(*f),
+        Value::String(s) => DecodedValue::String(s.clone()),
+    }
+}
+
+/// A primitive array in the form the decoder produces it: sliced (little-endian bytes) if
+/// byte-like or longer than [`SLICE_THRESHOLD`], otherwise expanded. `values` must be
+/// valid for `primitive`.
+fn primitive_array(primitive: Primitive, values: Vec<DecodedValue>) -> DecodedValue {
+    if !is_byte_like(primitive) && values.len() <= SLICE_THRESHOLD {
+        return DecodedValue::Array(values);
+    }
+    let mut data = Vec::with_capacity(values.len() * primitive.size());
+    for value in &values {
+        super::encode::put_primitive(&mut data, primitive, value).expect("default values fit their type");
+    }
+    DecodedValue::Primitives(PrimitiveArray::new(primitive, false, Bytes::from(data)))
+}
+
+/// `byte`, `char`, `int8` and `uint8`: arrays of these are always sliced.
+pub(crate) fn is_byte_like(p: Primitive) -> bool {
+    matches!(p, Primitive::Byte | Primitive::Char | Primitive::Int8 | Primitive::UInt8)
+}
+
 /// The value of a field of a message by name.
 fn field_of<'v>(ty: &MessageType, values: &'v [DecodedValue], name: &str) -> Option<&'v DecodedValue> {
     values.get(ty.fields.iter().position(|f| f.name == name)?)
@@ -97,6 +158,37 @@ pub enum DecodedValue {
     /// A byte array, or a primitive array longer than [`SLICE_THRESHOLD`](super::SLICE_THRESHOLD):
     /// a slice of the received buffer, not copied.
     Primitives(PrimitiveArray),
+}
+
+impl DecodedValue {
+    /// The value a field of type `ty` starts with when its definition gives no default (see
+    /// [`DecodedMessage::default_of`]); also what a new array element starts with
+    /// (`default_of(&ty.element_type())`).
+    pub fn default_of(ty: &FieldType) -> DecodedValue {
+        match (ty.array, &ty.element) {
+            (None, ElementType::Primitive(p)) => match p {
+                Primitive::Bool => DecodedValue::Bool(false),
+                Primitive::Float32 | Primitive::Float64 => DecodedValue::Float(0.0),
+                Primitive::Int8 | Primitive::Int16 | Primitive::Int32 | Primitive::Int64 => DecodedValue::Int(0),
+                Primitive::Byte | Primitive::Char | Primitive::UInt8 | Primitive::UInt16 | Primitive::UInt32 | Primitive::UInt64 => {
+                    DecodedValue::UInt(0)
+                }
+            },
+            (None, ElementType::String { .. }) => DecodedValue::String(String::new()),
+            (None, ElementType::Message(m)) => DecodedValue::Message(default_fields(m)),
+            (Some(array), element) => {
+                let len = match array {
+                    Array::Fixed(n) => n as usize,
+                    Array::Bounded(_) | Array::Unbounded => 0,
+                };
+                let item = DecodedValue::default_of(&ty.element_type());
+                match element {
+                    ElementType::Primitive(p) => primitive_array(*p, vec![item; len]),
+                    _ => DecodedValue::Array(vec![item; len]),
+                }
+            }
+        }
+    }
 }
 
 /// A primitive array kept as raw CDR bytes (a slice of the received buffer).
