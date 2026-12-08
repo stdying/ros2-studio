@@ -9,6 +9,8 @@ description = "Pure computation: CDR codec, msg/srv parsing, time sync, TF math,
 
 [dependencies]
 bytes.workspace = true
+# Message values as JSON (`cdr::json`), fields in definition order.
+serde_json = { workspace = true, features = ["preserve_order"] }
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["float_roundtrip"] }

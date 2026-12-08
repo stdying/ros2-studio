@@ -68,6 +68,12 @@ impl<T> StreamHandle<T> {
     }
 }
 
+impl<T> std::fmt::Debug for StreamHandle<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamHandle").field("id", &self.id).field("topic", &self.topic).field("open", &self.is_open()).finish()
+    }
+}
+
 impl<T> Drop for StreamHandle<T> {
     fn drop(&mut self) {
         self.open.store(false, Ordering::Release);

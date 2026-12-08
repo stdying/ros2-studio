@@ -22,6 +22,8 @@
 //! | [`model`] | IDs, data sources, `MessageEnvelope`, time, Panels, Workspace, capabilities |
 //! | [`port`] | `RosLink`, `DataSource`, `RecordSink`, `PluginRuntime`, `WorkspaceStore` (§7.3) |
 //! | [`broker`] | The Service Broker (§5): registration, lifecycle, events, operations, streams, capabilities |
+//! | [`interfaces`] | Service interface traits: `ConnectionService` |
+//! | [`services`] | Their built-in implementations |
 //!
 //! # Service conventions
 //!
@@ -51,9 +53,11 @@
 pub mod broker;
 pub mod clock;
 pub mod error;
+pub mod interfaces;
 pub mod list;
 pub mod model;
 pub mod port;
+pub mod services;
 pub mod task;
 pub mod testing;
 pub mod wake;

@@ -1,0 +1,32 @@
+{
+  "robot_id": "robot2",
+  "token": "s3cret",
+  "types": {
+    "std_msgs/msg/String": "string data"
+  },
+  "nodes": [
+    "/talker"
+  ],
+  "topics": [
+    {
+      "name": "/chatter",
+      "type": "std_msgs/msg/String",
+      "publishers": [
+        "/talker"
+      ],
+      "rate_hz": 1,
+      "messages": [
+        {
+          "data": "hello from robot2"
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "after_ms": 2000,
+      "action": "offline",
+      "for_ms": 2500
+    }
+  ]
+}

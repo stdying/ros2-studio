@@ -1,0 +1,11 @@
+{
+  "robot_id": "old_robot",
+  "protocol": [
+    2,
+    0
+  ],
+  "types": {},
+  "nodes": [
+    "/x"
+  ]
+}

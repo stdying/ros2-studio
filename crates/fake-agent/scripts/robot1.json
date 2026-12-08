@@ -1,0 +1,67 @@
+{
+  "robot_id": "robot1",
+  "clock": {
+    "offset_ns": 2000000,
+    "drift_ppm": 20
+  },
+  "types": {
+    "std_msgs/msg/String": "string data",
+    "geometry_msgs/msg/Twist": "Vector3  linear\nVector3  angular\n================================================================================\nMSG: geometry_msgs/Vector3\nfloat64 x\nfloat64 y\nfloat64 z\n"
+  },
+  "nodes": [
+    "/talker",
+    "/teleop"
+  ],
+  "topics": [
+    {
+      "name": "/chatter",
+      "type": "std_msgs/msg/String",
+      "publishers": [
+        "/talker"
+      ],
+      "rate_hz": 2,
+      "messages": [
+        {
+          "data": "hello from robot1"
+        },
+        {
+          "data": "world"
+        }
+      ]
+    },
+    {
+      "name": "/cmd_vel",
+      "type": "geometry_msgs/msg/Twist",
+      "publishers": [
+        "/teleop"
+      ],
+      "rate_hz": 1,
+      "messages": [
+        {
+          "linear": {
+            "x": 0.5
+          },
+          "angular": {
+            "z": 0.1
+          }
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "after_ms": 1200,
+      "action": "bad_cdr",
+      "topic": "/chatter"
+    },
+    {
+      "after_ms": 2500,
+      "action": "drop_connections"
+    },
+    {
+      "after_ms": 6000,
+      "action": "add_node",
+      "name": "/listener"
+    }
+  ]
+}

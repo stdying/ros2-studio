@@ -10,6 +10,13 @@ description = "RosLink implementation for tests: scriptable fake Agent"
 [dependencies]
 ros2studio_application.workspace = true
 ros2studio_domain.workspace = true
+bytes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]
 workspace = true

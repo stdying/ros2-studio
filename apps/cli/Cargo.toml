@@ -21,6 +21,8 @@ ros2studio_fake_agent.workspace = true
 ros2studio_source_mcap.workspace = true
 ros2studio_source_rosbag2.workspace = true
 ros2studio_plugin_host.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

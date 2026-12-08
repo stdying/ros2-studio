@@ -11,6 +11,7 @@
 mod decode;
 mod encode;
 mod error;
+pub mod json;
 mod value;
 
 pub use decode::{decode, decode_with};

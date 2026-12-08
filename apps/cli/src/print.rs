@@ -1,0 +1,173 @@
+//! Output formats: messages as YAML-like text (as `ros2 topic echo`) or JSON lines, and the
+//! Graph.
+
+use std::fmt::Write;
+
+use ros2studio_application::model::MessageEnvelope;
+use ros2studio_application::port::GraphSnapshot;
+use ros2studio_domain::cdr::json::to_json;
+use serde_json::{json, Value};
+
+/// Arrays longer than this are cut in text output.
+const MAX_ITEMS: usize = 32;
+
+/// One message as text; `header` adds a `# source topic` line (several sources).
+pub(crate) fn message_text(message: &MessageEnvelope, header: bool) -> String {
+    let mut out = String::new();
+    if header {
+        let _ = writeln!(out, "# {} {}", message.source_id, message.topic);
+    }
+    yaml(&to_json(&message.value), 0, &mut out);
+    out.push_str("---\n");
+    out
+}
+
+/// One message as a JSON line.
+pub(crate) fn message_json(message: &MessageEnvelope) -> String {
+    json!({
+        "source": message.source_id.as_str(),
+        "topic": message.topic,
+        "type": message.type_name,
+        "log_time_ns": message.log_time_ns,
+        "timeline_time_ns": message.timeline_time_ns,
+        "header_time_ns": message.header_time_ns,
+        "sequence": message.sequence,
+        "message": to_json(&message.value),
+    })
+    .to_string()
+}
+
+fn yaml(value: &Value, indent: usize, out: &mut String) {
+    let pad = " ".repeat(indent);
+    match value {
+        Value::Object(fields) if fields.is_empty() => {
+            let _ = writeln!(out, "{pad}{{}}");
+        }
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                if is_inline(value) {
+                    let _ = writeln!(out, "{pad}{name}: {}", inline(value));
+                } else {
+                    let _ = writeln!(out, "{pad}{name}:");
+                    // List items start at the key's indentation, as in `ros2 topic echo`.
+                    yaml(value, if value.is_array() { indent } else { indent + 2 }, out);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter().take(MAX_ITEMS) {
+                // `- ` takes the place of the item's indentation on its first line.
+                let mut nested = String::new();
+                yaml(item, indent + 2, &mut nested);
+                let _ = write!(out, "{pad}- {}", &nested[indent + 2..]);
+            }
+            if items.len() > MAX_ITEMS {
+                let _ = writeln!(out, "{pad}- ... ({} in total)", items.len());
+            }
+        }
+        scalar => {
+            let _ = writeln!(out, "{pad}{}", inline(scalar));
+        }
+    }
+}
+
+fn is_inline(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields.is_empty(),
+        Value::Array(items) => items.iter().all(|v| !v.is_object() && !v.is_array()),
+        _ => true,
+    }
+}
+
+fn inline(value: &Value) -> String {
+    match value {
+        Value::String(s) => text(s),
+        Value::Array(items) => {
+            let mut parts: Vec<String> = items.iter().take(MAX_ITEMS).map(inline).collect();
+            if items.len() > MAX_ITEMS {
+                parts.push(format!("... ({} in total)", items.len()));
+            }
+            format!("[{}]", parts.join(", "))
+        }
+        Value::Object(_) => "{}".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Plain when unambiguous, quoted otherwise.
+fn text(s: &str) -> String {
+    let plain = !s.is_empty()
+        && s.trim() == s
+        && !s.starts_with(['-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`'])
+        && !s.contains(": ")
+        && !s.contains(" #")
+        && !s.chars().any(char::is_control);
+    if plain {
+        s.to_owned()
+    } else {
+        serde_json::to_string(s).unwrap_or_default()
+    }
+}
+
+/// The Graph of one source.
+pub(crate) fn graph_text(source: &str, robot: &str, graph: &GraphSnapshot) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "{source} (robot {robot})");
+    let _ = writeln!(out, "  nodes:");
+    let mut nodes: Vec<_> = graph.nodes.iter().collect();
+    nodes.sort_by(|a, b| a.name.cmp(&b.name));
+    for node in nodes {
+        let extra = if node.instances > 1 { format!("  ({} instances)", node.instances) } else { String::new() };
+        let _ = writeln!(out, "    {}{extra}", node.name);
+    }
+    let _ = writeln!(out, "  topics:");
+    let mut topics: Vec<_> = graph.topics.iter().collect();
+    topics.sort_by(|a, b| a.name.cmp(&b.name));
+    for topic in topics {
+        let _ = writeln!(
+            out,
+            "    {} [{}]  {} publisher(s), {} subscriber(s)",
+            topic.name,
+            topic.types.join(", "),
+            topic.publishers.len(),
+            topic.subscribers.len()
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yaml_like_text() {
+        let value = json!({
+            "header": {"stamp": {"sec": 1, "nanosec": 2}, "frame_id": ""},
+            "names": ["a", "b c", ""],
+            "points": [{"x": 1.5, "y": -2}, {"x": 0, "y": 0}],
+            "data": (0..40).collect::<Vec<_>>(),
+            "note": "key: value",
+            "empty": {}
+        });
+        let mut out = String::new();
+        yaml(&value, 0, &mut out);
+        let expected = "\
+header:
+  stamp:
+    sec: 1
+    nanosec: 2
+  frame_id: \"\"
+names: [a, b c, \"\"]
+points:
+- x: 1.5
+  y: -2
+- x: 0
+  y: 0
+data: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, ... (40 in total)]
+note: \"key: value\"
+empty: {}
+";
+        assert_eq!(out, expected);
+    }
+}
