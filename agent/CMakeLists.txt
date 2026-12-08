@@ -24,9 +24,26 @@ if(NOT EXISTS "${ROS2STUDIO_GRPC_PREFIX}/lib/cmake/grpc/gRPCConfig.cmake")
     "Build the Agent with `cargo xtask agent`, which builds third_party/grpc first.")
 endif()
 list(PREPEND CMAKE_PREFIX_PATH "${ROS2STUDIO_GRPC_PREFIX}")
-find_package(protobuf CONFIG REQUIRED PATHS "${ROS2STUDIO_GRPC_PREFIX}" NO_DEFAULT_PATH)
-find_package(gRPC CONFIG REQUIRED PATHS "${ROS2STUDIO_GRPC_PREFIX}" NO_DEFAULT_PATH)
+find_package(protobuf CONFIG REQUIRED
+  PATHS "${ROS2STUDIO_GRPC_PREFIX}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+find_package(gRPC CONFIG REQUIRED
+  PATHS "${ROS2STUDIO_GRPC_PREFIX}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 message(STATUS "gRPC ${gRPC_VERSION}, protobuf ${protobuf_VERSION} from ${ROS2STUDIO_GRPC_PREFIX}")
+
+# The code generators run on the build machine: when cross compiling they come from a
+# gRPC build for the host (agent/cmake/aarch64-linux-gnu.cmake, `cargo xtask agent --arch`).
+if(CMAKE_CROSSCOMPILING)
+  set(ROS2STUDIO_GRPC_HOST_PREFIX "" CACHE PATH "Install prefix of a host build of gRPC")
+  set(PROTOC "${ROS2STUDIO_GRPC_HOST_PREFIX}/bin/protoc")
+  set(GRPC_CPP_PLUGIN "${ROS2STUDIO_GRPC_HOST_PREFIX}/bin/grpc_cpp_plugin")
+  if(NOT EXISTS "${PROTOC}" OR NOT EXISTS "${GRPC_CPP_PLUGIN}")
+    message(FATAL_ERROR "ROS2STUDIO_GRPC_HOST_PREFIX (`${ROS2STUDIO_GRPC_HOST_PREFIX}`) "
+      "has no bin/protoc and bin/grpc_cpp_plugin")
+  endif()
+else()
+  set(PROTOC "$<TARGET_FILE:protobuf::protoc>")
+  set(GRPC_CPP_PLUGIN "$<TARGET_FILE:gRPC::grpc_cpp_plugin>")
+endif()
 
 ament_package_xml()
 
@@ -48,11 +65,11 @@ endforeach()
 file(MAKE_DIRECTORY "${PROTO_OUT}")
 add_custom_command(
   OUTPUT ${PROTO_SOURCES}
-  COMMAND protobuf::protoc
+  COMMAND "${PROTOC}"
     "--proto_path=${ROS2STUDIO_PROTO_DIR}"
     "--cpp_out=${PROTO_OUT}"
     "--grpc_out=${PROTO_OUT}"
-    "--plugin=protoc-gen-grpc=$<TARGET_FILE:gRPC::grpc_cpp_plugin>"
+    "--plugin=protoc-gen-grpc=${GRPC_CPP_PLUGIN}"
     ${PROTO_INPUTS}
   DEPENDS ${PROTO_INPUTS}
   COMMENT "Generating C++ code of ros2studio.agent.v1"
@@ -89,8 +106,11 @@ install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)
   # The linters listed in package.xml (not ament_lint_common: the license notice is in the
   # repository root, so ament_copyright and cpplint's per-file copyright check do not fit).
-  find_package(ament_lint_auto REQUIRED)
-  ament_lint_auto_find_test_dependencies()
+  # The native build runs them; a cross build checks the same sources.
+  if(NOT CMAKE_CROSSCOMPILING)
+    find_package(ament_lint_auto REQUIRED)
+    ament_lint_auto_find_test_dependencies()
+  endif()
 
   find_package(ament_cmake_gtest REQUIRED)
   foreach(name config session handshake)

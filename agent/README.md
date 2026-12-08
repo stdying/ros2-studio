@@ -18,6 +18,21 @@ cargo xtask agent [--deps]              # 在已 source 的 ROS 环境中；--de
 
 colcon 的 build / install / log 目录在 `target/agent/<distro>[-container]/`。
 
+### ARM64（机器人）
+
+两种方式，产物相同（arm64 的 `install/` 目录，拷到装有同一 ROS Distribution 的机器人上 `source install/setup.bash` 即可运行）：
+
+```sh
+cargo xtask agent --container jazzy --arch arm64   # x86_64 主机上交叉编译，测试在 qemu-aarch64 中运行
+cargo xtask agent --container jazzy                # 在 arm64 主机（ARM 开发板、CI 的 ubuntu-24.04-arm）上原生构建
+```
+
+交叉编译：
+- 镜像 `ros2studio-agent-cross:<distro>-arm64-*`：在原生构建镜像上加 `g++-aarch64-linux-gnu`、`qemu-user`，以及作为 `/sysroot` 的 arm64 `ros:<distro>-ros-base` 文件系统（按 digest 拉取，不会改动本地 `ros:<distro>-ros-base` 标签的架构）和 arm64 的 OpenSSL、zlib 开发包。整个过程不需要 binfmt / 特权容器。
+- gRPC 编两份：x86_64 版（`target/agent/<distro>-container/grpc-*`，与原生构建共用）提供 protoc 和 `grpc_cpp_plugin`；arm64 版（`target/agent/<distro>-arm64-cross/grpc-*`）提供库。
+- Agent 用 `cmake/aarch64-linux-gnu.cmake` 构建；ament 的 linter 只在原生构建中运行，gtest 可执行文件逐个在 `qemu-aarch64 -L /sysroot` 下运行。
+- 产物在 `target/agent/<distro>-arm64-cross/install/`。
+
 ## 运行
 
 ```sh
@@ -37,6 +52,7 @@ ros2 run ros2studio_agent agent --ros-args --params-file config/agent.yaml
 | `src/agent_service.cpp` | gRPC 服务（callback API）：Hello / Heartbeat，其余 rpc 暂为 UNIMPLEMENTED |
 | `src/agent.cpp` | 组装节点 `ros2studio_agent` 与 gRPC 服务端；gRPC 在自己的线程上，与 rclcpp executor 互不阻塞 |
 | `test/` | 配置、会话、握手（gRPC 测试客户端）与目标 Distribution 能力探测 |
+| `cmake/aarch64-linux-gnu.cmake` | arm64 交叉编译的 CMake toolchain 文件 |
 
 ## tools/
 

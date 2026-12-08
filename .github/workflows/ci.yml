@@ -52,14 +52,19 @@ jobs:
 
   # The ROS Agent in the official container of each target Distribution (plus the rosdep
   # dependencies of agent/package.xml), against gRPC built from the submodule
-  # third_party/grpc: colcon build, unit/handshake/capability tests and the ament linters,
-  # via `cargo xtask agent --container`.
+  # third_party/grpc, via `cargo xtask agent --container`:
+  #   - native on x86_64 and on arm64 runners: colcon build, unit/handshake/capability
+  #     tests and the ament linters;
+  #   - cross compiled for arm64 on x86_64 (--arch arm64), tests under qemu-aarch64.
   agent:
     strategy:
       fail-fast: false
       matrix:
-        distro: [jazzy]
-    runs-on: ubuntu-24.04
+        include:
+          - { distro: jazzy, runner: ubuntu-24.04, arch: "" }
+          - { distro: jazzy, runner: ubuntu-24.04-arm, arch: "" }
+          - { distro: jazzy, runner: ubuntu-24.04, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
     steps:
       # Submodules: xtask checks out third_party/grpc and the nested ones it needs (shallow).
       - uses: actions/checkout@v4
@@ -68,13 +73,16 @@ jobs:
       - name: gRPC submodule commit
         id: grpc
         run: echo "commit=$(git rev-parse HEAD:third_party/grpc)" >> "$GITHUB_OUTPUT"
-      # The gRPC build from the submodule (~20 min) only changes with its commit or options.
+      # The gRPC builds from the submodule (~15 min each) only change with its commit, the
+      # options in xtask or the toolchain file.
       - uses: actions/cache@v4
         with:
-          path: target/agent/${{ matrix.distro }}-container/grpc-*
-          key: agent-grpc-${{ matrix.distro }}-${{ steps.grpc.outputs.commit }}-${{ hashFiles('xtask/src/agent.rs') }}
+          path: |
+            target/agent/${{ matrix.distro }}-container/grpc-*
+            target/agent/${{ matrix.distro }}-arm64-cross/grpc-*
+          key: agent-grpc-${{ matrix.distro }}-${{ runner.arch }}-${{ matrix.arch || 'native' }}-${{ steps.grpc.outputs.commit }}-${{ hashFiles('xtask/src/agent.rs', 'agent/cmake/*.cmake') }}
       - name: cargo xtask agent
-        run: cargo xtask agent --container ${{ matrix.distro }}
+        run: cargo xtask agent --container ${{ matrix.distro }} ${{ matrix.arch && format('--arch {0}', matrix.arch) || '' }}
 
   # The Qt desktop app, built like a release: against the Qt of `cargo xtask prepare`.
   # The Qt install is cached under the key `--print-key` derives from the build recipe;
