@@ -35,6 +35,8 @@ pub(crate) enum Error {
     Io { path: String, source: io::Error },
     /// The command must run in a specific build environment (e.g. the Linux build image).
     BuildEnv(&'static str),
+    /// A toolchain part is missing; carries what is missing and how to install it.
+    MissingTool(String),
     /// A contract (`proto` / `wit`) or its baseline cannot be parsed.
     Contract { what: &'static str, detail: String },
     /// The contract has breaking changes against its baseline.
@@ -64,6 +66,7 @@ impl fmt::Display for Error {
             }
             Error::Io { path, source } => write!(f, "{path}: {source}"),
             Error::BuildEnv(hint) => write!(f, "{hint}"),
+            Error::MissingTool(what) => write!(f, "{what}"),
             Error::Contract { what, detail } => write!(f, "{what}: {detail}"),
             Error::Breaking { what, changes } => {
                 writeln!(f, "{what}: {} breaking change(s) against the baseline:", changes.len())?;

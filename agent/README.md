@@ -1,10 +1,42 @@
-# ROS Agent（占位）
+# ROS Agent
 
 C++17 rclcpp 节点 + gRPC 服务端（§6），ament_cmake / colcon 构建；是仓库中唯一链接 ROS 的部分。
 
 - 只做 ROS I/O 与机器人端采集（Graph、订阅转发、写操作、录制、系统指标、Topic 统计、资源获取），不解码消息（§6.5 可选转换模块除外），不含业务逻辑。
-- 协议定义在 `../contracts/proto/`（`ros2studio.agent.v1`）。
-- 目前只是供 CI 构建的空 ament_cmake 包（P0-03）；完整包结构与构建在 P2-01 建立；`cargo xtask agent` 封装 `colcon build` / `colcon test`。
+- 协议定义在 `../contracts/proto/`（`ros2studio.agent.v1`），CMake 构建时用 gRPC 构建产物里的 protoc 和 `grpc_cpp_plugin` 生成 C++ 代码；另一位置可用 `-DROS2STUDIO_PROTO_DIR=...` 指定。
+- **gRPC 来自 git 子模块 `../third_party/grpc`（v1.86.0）**，连同其中的 protobuf、abseil、c-ares、re2，编成静态库；OpenSSL 与 zlib 用系统的（rosdep 键 `libssl-dev`、`zlib`）。不使用系统的 gRPC / protobuf 包。
+  - `cargo xtask agent` 会自动浅检出 gRPC 及构建所需的 10 个嵌套子模块（不需要 `git clone --recursive`，那会拉取全部嵌套子模块），并把 gRPC 安装到 `target/agent/<env>/grpc-<key>/`；`key` 取子模块提交号与编译选项的哈希，二者不变就不重新编译。
+  - 直接用 colcon 构建时须传 `--cmake-args -DROS2STUDIO_GRPC_PREFIX=<该目录的绝对路径>`。
+  - 升级 gRPC：`git -C third_party/grpc fetch --depth 1 origin tag <新版本> && git -C third_party/grpc checkout <新版本>`，再 `git add third_party/grpc` 提交。
+
+## 构建与测试
+
+```sh
+cargo xtask agent --container [jazzy]   # 在 ros:<distro>-ros-base（加 rosdep 依赖）中构建和测试，无需本机 ROS
+cargo xtask agent [--deps]              # 在已 source 的 ROS 环境中；--deps 先 rosdep install（需 root）
+```
+
+colcon 的 build / install / log 目录在 `target/agent/<distro>[-container]/`。
+
+## 运行
+
+```sh
+source target/agent/jazzy/install/setup.bash
+ros2 launch ros2studio_agent agent.launch.py [params_file:=my_agent.yaml]
+ros2 run ros2studio_agent agent --ros-args --params-file config/agent.yaml
+```
+
+参数见 `config/agent.yaml`：监听地址与端口（默认 `127.0.0.1:50151`；非回环地址在支持 TLS 与令牌（P7-02）之前拒绝启动）、`robot_id`、心跳间隔、会话数与各项限额。
+
+## 结构
+
+| 路径 | 内容 |
+| --- | --- |
+| `src/config.cpp` | 参数声明、校验（§14.1） |
+| `src/session.cpp` | 会话表：Hello 打开，Heartbeat 续期，三个心跳周期未续期即过期 |
+| `src/agent_service.cpp` | gRPC 服务（callback API）：Hello / Heartbeat，其余 rpc 暂为 UNIMPLEMENTED |
+| `src/agent.cpp` | 组装节点 `ros2studio_agent` 与 gRPC 服务端；gRPC 在自己的线程上，与 rclcpp executor 互不阻塞 |
+| `test/` | 配置、会话、握手（gRPC 测试客户端）与目标 Distribution 能力探测 |
 
 ## tools/
 

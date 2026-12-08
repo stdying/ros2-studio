@@ -1,0 +1,21 @@
+# ros2studio_agent parameters (spec §6.8, §14.1). All are read at start-up.
+ros2studio_agent:
+  ros__parameters:
+    # gRPC server. Only loopback addresses until TLS and tokens can be configured (P7-02).
+    listen_address: "127.0.0.1"
+    port: 50151
+    # Reported in Welcome to tell robots apart; empty: the host name.
+    robot_id: ""
+    # Clients send Heartbeat this often; a session ends after three missed heartbeats.
+    heartbeat_interval_ms: 1000
+    max_sessions: 8
+    # Limits per session; 0 means "not limited".
+    max_subscriptions: 64
+    max_message_bytes: 8388608        # larger messages: metadata only
+    max_rate_hz: 0.0
+    max_publish_rate_hz: 10.0
+    # Bounded send queue of each client (DropOldest when full).
+    send_queue_messages: 1024
+    send_queue_bytes: 67108864
+    # Largest gRPC request accepted.
+    max_receive_message_bytes: 16777216

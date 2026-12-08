@@ -4,7 +4,7 @@ Rust workspace 与 `agent/` 之间唯一共享的内容（§4）。
 
 | 目录 | 内容 | 代码生成 | 兼容性检查 |
 | --- | --- | --- | --- |
-| `proto/ros2studio/agent/v1/` | Agent 协议 `ros2studio.agent.v1`（Protobuf，§6）；`service Agent` 在 `agent.proto` | Rust：`crates/agent-client/build.rs`（tonic，只生成客户端；protoc 来自 `protoc-bin-vendored`）；C++：P2-01 | `cargo xtask proto` |
+| `proto/ros2studio/agent/v1/` | Agent 协议 `ros2studio.agent.v1`（Protobuf，§6）；`service Agent` 在 `agent.proto` | Rust：`crates/agent-client/build.rs`（tonic，只生成客户端；protoc 来自 `protoc-bin-vendored`）；C++：`agent/CMakeLists.txt`（子模块 `third_party/grpc` 构建出的 protoc + `grpc_cpp_plugin`） | `cargo xtask proto` |
 | `proto/ros2studio/agent/runtime/v1/` | 预留的 `ros2studio.agent.runtime.v1`（§6.8），V1 为空 | — | 同上 |
 | `wit/` | 插件接口 `ros2studio:plugin@1.0.0`（WIT，§12.3）：`types`、`host` 接口与 `processor`、`diagnostics-rule`、`data-source`、`panel` 四个 world；草案，P9-01 定稿 | `crates/plugin-host`（Wasmtime `bindgen!`） | `cargo xtask wit` |
 | `proto/baseline/`、`wit/baseline/` | 上一个发布版本的副本，兼容性检查的对照 | — | — |

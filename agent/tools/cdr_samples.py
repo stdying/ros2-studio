@@ -23,8 +23,8 @@ import array
 import json
 import math
 import os
-import sys
 from pathlib import Path
+import sys
 
 from rclpy.serialization import deserialize_message, serialize_message
 from rclpy.utilities import get_rmw_implementation_identifier
@@ -34,7 +34,7 @@ CASES = []
 
 
 def case(type_name, name='default'):
-    """Registers a function building the message of a case."""
+    """Register a function building the message of a case."""
     def register(build):
         CASES.append((type_name, name, build))
         return build
@@ -216,7 +216,7 @@ def _():
 # --- Output. ---
 
 def to_json(value):
-    """A message as plain JSON: objects in field order, numbers, strings, lists."""
+    """Convert a message to plain JSON: objects in field order, numbers, strings, lists."""
     if hasattr(value, 'get_fields_and_field_types'):
         return {name: to_json(getattr(value, name)) for name in value.get_fields_and_field_types()}
     if isinstance(value, bytes):  # `byte` (one byte) or `byte[]`

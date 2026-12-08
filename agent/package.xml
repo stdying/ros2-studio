@@ -9,6 +9,28 @@
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
+  <depend>rclcpp</depend>
+  <depend>rmw</depend>
+  <!-- gRPC, protobuf, abseil, c-ares and re2 come from the git submodule third_party/grpc,
+       built by `cargo xtask agent`; gRPC uses the system OpenSSL and zlib. -->
+  <depend>libssl-dev</depend>
+  <depend>zlib</depend>
+
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>rcl_interfaces</test_depend>
+  <test_depend>rosidl_typesupport_introspection_cpp</test_depend>
+  <test_depend>std_msgs</test_depend>
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_cmake_cppcheck</test_depend>
+  <test_depend>ament_cmake_flake8</test_depend>
+  <test_depend>ament_cmake_lint_cmake</test_depend>
+  <test_depend>ament_cmake_uncrustify</test_depend>
+  <test_depend>ament_cmake_xmllint</test_depend>
+
   <export>
     <build_type>ament_cmake</build_type>
   </export>

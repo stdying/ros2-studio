@@ -1,7 +1,8 @@
 # CI per spec §14.5. The nightly job lives in nightly.yml.
 #
-#   logic  Linux / Windows / macOS, no Qt and no ROS: cargo xtask check + test + proto + wit
-#   agent  ROS official container, one target Distribution: colcon build + test of agent/
+#   logic  Linux / Windows / macOS, no Qt and no ROS: cargo xtask check + test + proto + wit;
+#          check --mobile: the Core crates for Android (Linux) and iOS (macOS)
+#   agent  ROS official container per target Distribution: cargo xtask agent --container
 #   app-*  Linux / macOS / Windows: build the desktop app against the static Qt of
 #          `cargo xtask prepare` (cached; a cache miss builds Qt, ~1 h)
 name: CI
@@ -35,38 +36,45 @@ jobs:
       - name: Rust toolchain
         shell: bash
         run: rustup toolchain install
+      # Mobile compile check of the Core crates (spec §1.4): Android on Linux with the
+      # runner's NDK (ANDROID_NDK_LATEST_HOME), iOS on macOS with Xcode; none on Windows.
+      - name: Mobile Rust target
+        if: runner.os != 'Windows'
+        shell: bash
+        run: rustup target add ${{ runner.os == 'macOS' && 'aarch64-apple-ios' || 'aarch64-linux-android' }}
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask doctor
-      - run: cargo xtask check
+      - run: cargo xtask check ${{ runner.os != 'Windows' && '--mobile' || '' }}
       - run: cargo xtask test
       # Breaking changes of the Agent protocol and the plugin interface against their baselines.
       - run: cargo xtask proto
       - run: cargo xtask wit
 
-  # The ROS Agent, built with colcon inside the official ROS container.
-  # Skeleton stage: agent/ is an empty ament_cmake package; P2-01 switches this to
-  # `cargo xtask agent` and adds rosdep, gRPC and the Agent tests.
+  # The ROS Agent in the official container of each target Distribution (plus the rosdep
+  # dependencies of agent/package.xml), against gRPC built from the submodule
+  # third_party/grpc: colcon build, unit/handshake/capability tests and the ament linters,
+  # via `cargo xtask agent --container`.
   agent:
     strategy:
       fail-fast: false
       matrix:
         distro: [jazzy]
     runs-on: ubuntu-24.04
-    container: ros:${{ matrix.distro }}-ros-base
-    defaults:
-      run:
-        shell: bash
     steps:
+      # Submodules: xtask checks out third_party/grpc and the nested ones it needs (shallow).
       - uses: actions/checkout@v4
-      - name: colcon build
-        run: |
-          source /opt/ros/${{ matrix.distro }}/setup.bash
-          colcon build --base-paths agent --event-handlers console_direct+
-      - name: colcon test
-        run: |
-          source /opt/ros/${{ matrix.distro }}/setup.bash
-          colcon test --base-paths agent --event-handlers console_direct+
-          colcon test-result --verbose
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - name: gRPC submodule commit
+        id: grpc
+        run: echo "commit=$(git rev-parse HEAD:third_party/grpc)" >> "$GITHUB_OUTPUT"
+      # The gRPC build from the submodule (~20 min) only changes with its commit or options.
+      - uses: actions/cache@v4
+        with:
+          path: target/agent/${{ matrix.distro }}-container/grpc-*
+          key: agent-grpc-${{ matrix.distro }}-${{ steps.grpc.outputs.commit }}-${{ hashFiles('xtask/src/agent.rs') }}
+      - name: cargo xtask agent
+        run: cargo xtask agent --container ${{ matrix.distro }}
 
   # The Qt desktop app, built like a release: against the Qt of `cargo xtask prepare`.
   # The Qt install is cached under the key `--print-key` derives from the build recipe;

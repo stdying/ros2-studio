@@ -13,7 +13,12 @@ message ProtocolVersion {
 }
 
 // Opens a session. Failures: different major version -> FAILED_PRECONDITION (the client
-// shows "Incompatible"); missing or invalid token -> UNAUTHENTICATED ("Unauthorized").
+// shows "Incompatible"; the Agent's version is in the trailing metadata
+// `ros2studio-protocol-version`, e.g. "1.0"); missing or invalid token -> UNAUTHENTICATED
+// ("Unauthorized"); too many sessions -> RESOURCE_EXHAUSTED.
+//
+// Every other request names its session in `RequestHeader.session_id`. An unknown or
+// expired session fails with UNAVAILABLE: the client opens a new session with Hello.
 message HelloRequest {
   RequestHeader header = 1;
   ProtocolVersion protocol_version = 2;
@@ -82,4 +87,7 @@ message HeartbeatReply {
   // ROS time of the Agent node, which differs from the wall clock under simulated time.
   optional int64 agent_ros_time_ns = 4;
   bool use_sim_time = 5;
+  // Agent monotonic clock (arbitrary epoch) when the reply left, so the client can tell
+  // a wall-clock step on the robot from drift.
+  int64 agent_steady_time_ns = 6;
 }
