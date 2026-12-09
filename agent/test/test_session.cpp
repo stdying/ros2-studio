@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "ros2studio_agent/session.hpp"
 
@@ -60,6 +62,23 @@ TEST_F(Sessions, ExpireReportsAndFreesSlots)
   now += milliseconds(3001);
   EXPECT_TRUE(sessions.open("after"));
   EXPECT_EQ(sessions.size(), 1u);
+}
+
+TEST_F(Sessions, ExpireAlsoReportsSessionsEndedLazily)
+{
+  const auto by_touch = *sessions.open("a");
+  const auto by_open = *sessions.open("b");
+  now += milliseconds(3001);
+  EXPECT_FALSE(sessions.touch(by_touch));
+  // open() removes `by_open` to make room.
+  const auto fresh = *sessions.open("c");
+  auto ended = sessions.expire();
+  std::sort(ended.begin(), ended.end());
+  std::vector<std::string> expected{by_touch, by_open};
+  std::sort(expected.begin(), expected.end());
+  EXPECT_EQ(ended, expected);
+  EXPECT_TRUE(sessions.expire().empty());
+  EXPECT_TRUE(sessions.touch(fresh));
 }
 
 TEST(SessionIds, AreUnpredictableHex)

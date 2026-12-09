@@ -14,7 +14,8 @@
 //!   pointing at the host architecture) plus the arm64 OpenSSL and zlib packages. gRPC is
 //!   built twice: for the host (code generators) and for arm64 (libraries). colcon builds
 //!   with `agent/cmake/aarch64-linux-gnu.cmake`; the test executables run under
-//!   `qemu-aarch64` (the ament linters run in the native build only). The result is in
+//!   `qemu-aarch64`, except those needing DDS discovery between participants, which
+//!   qemu-user cannot do (the ament linters run in the native build only). The result is in
 //!   `target/agent/<DISTRO>-arm64-cross/install`.
 //!
 //! Both first make sure the git submodule `third_party/grpc` and the nested submodules the
@@ -198,6 +199,10 @@ fn script(repo: &str, base: &str, grpc_key: &str, jobs: usize) -> String {
     lines.join("\n") + "\n"
 }
 
+/// Tests left out under qemu: DDS discovery between participants (peers in their own
+/// contexts) does not work in qemu-user. The native arm64 build runs them.
+const QEMU_GTEST_FILTER: &str = "-*WithPeers.*";
+
 /// The cross script (in the cross image, `ROS2STUDIO_SYSROOT` set): host gRPC for the code
 /// generators (shared with the native container build), arm64 gRPC, the Agent, then the
 /// test executables under qemu.
@@ -223,7 +228,7 @@ fn cross_script(repo: &str, distro: &str, host_key: &str, target_key: &str, jobs
     lines.push(format!("for t in {base}/build/ros2studio_agent/test_*; do"));
     lines.push("  [ -x \"$t\" ] && [ -f \"$t\" ] || continue".to_string());
     lines.push("  echo \"== $t (qemu-aarch64)\"".to_string());
-    lines.push("  qemu-aarch64 -L \"$ROS2STUDIO_SYSROOT\" \"$t\" || status=1".to_string());
+    lines.push(format!("  qemu-aarch64 -L \"$ROS2STUDIO_SYSROOT\" \"$t\" --gtest_filter='{QEMU_GTEST_FILTER}' || status=1"));
     lines.push("done".to_string());
     lines.push("exit $status".to_string());
     lines.join("\n") + "\n"
@@ -472,7 +477,7 @@ mod tests {
         assert!(text.contains("-DCMAKE_INSTALL_PREFIX=/repo/target/agent/jazzy-arm64-cross/grpc-arm"));
         assert!(text.contains("-DCMAKE_TOOLCHAIN_FILE=/repo/agent/cmake/aarch64-linux-gnu.cmake -DgRPC_BUILD_CODEGEN=OFF"));
         assert!(text.contains("-DROS2STUDIO_GRPC_HOST_PREFIX=/repo/target/agent/jazzy-container/grpc-host"));
-        assert!(text.contains("qemu-aarch64 -L \"$ROS2STUDIO_SYSROOT\""));
+        assert!(text.contains("qemu-aarch64 -L \"$ROS2STUDIO_SYSROOT\" \"$t\" --gtest_filter='-*WithPeers.*'"));
         assert!(text.ends_with("exit $status\n"));
     }
 

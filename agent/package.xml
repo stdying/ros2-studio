@@ -22,8 +22,10 @@
 
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>rcl_interfaces</test_depend>
+  <test_depend>rclcpp_action</test_depend>
   <test_depend>rosidl_typesupport_introspection_cpp</test_depend>
   <test_depend>std_msgs</test_depend>
+  <test_depend>tf2_msgs</test_depend>
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_cmake_cppcheck</test_depend>
   <test_depend>ament_cmake_flake8</test_depend>

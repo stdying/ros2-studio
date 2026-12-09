@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -31,6 +32,14 @@ std::string ros_distro()
   return distro != nullptr && distro[0] != '\0' ? distro : ROS2STUDIO_ROS_DISTRO;
 }
 
+/// Microseconds since the epoch: cursors of a restarted Agent start above the old ones.
+uint64_t first_graph_cursor()
+{
+  return static_cast<uint64_t>(
+    std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
 }  // namespace
 
 Agent::Agent(const rclcpp::NodeOptions & options)
@@ -49,8 +58,10 @@ Agent::Agent(const rclcpp::NodeOptions & options)
   info.robot_id = config_.robot_id.empty() ? host_name() : config_.robot_id;
   // Grows with the tasks that implement them (P2-02 graph, P2-03 subscribe, ...).
   info.capabilities = {"graph", "subscribe"};
+  graph_ = std::make_unique<GraphStore>(config_.graph_history, first_graph_cursor());
   service_ = std::make_unique<AgentService>(
-    config_, info, *sessions_, node_->get_clock(), node_->get_logger());
+    config_, info, *sessions_, *graph_, node_->get_clock(), node_->get_logger());
+  graph_->set_listener([this]() {service_->graph_changed();});
 
   const std::string endpoint = listen_endpoint(config_.listen_address, config_.port);
   grpc::ServerBuilder builder;
@@ -63,10 +74,14 @@ Agent::Agent(const rclcpp::NodeOptions & options)
     throw ConfigError("cannot listen on " + endpoint);
   }
 
+  graph_monitor_ = std::make_unique<GraphMonitor>(
+    node_, *graph_, std::chrono::milliseconds(config_.graph_poll_interval_ms));
+
   expiry_timer_ = node_->create_wall_timer(
     interval, [this]() {
       for (const auto & id : sessions_->expire()) {
         RCLCPP_INFO(node_->get_logger(), "session %s expired (no heartbeat)", id.c_str());
+        service_->close_session(id);
       }
     });
 
@@ -88,7 +103,11 @@ void Agent::shutdown()
   if (expiry_timer_) {
     expiry_timer_->cancel();
   }
+  if (graph_monitor_) {
+    graph_monitor_->stop();
+  }
   if (server_) {
+    service_->close_streams();
     server_->Shutdown(std::chrono::system_clock::now() + std::chrono::seconds(1));
     server_->Wait();
     server_.reset();

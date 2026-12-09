@@ -19,3 +19,7 @@ ros2studio_agent:
     send_queue_bytes: 67108864
     # Largest gRPC request accepted.
     max_receive_message_bytes: 16777216
+    # Graph deltas kept for WatchGraph; a client further behind takes a new snapshot.
+    graph_history: 1000
+    # Collect the graph this often in addition to ROS graph events; 0: events only.
+    graph_poll_interval_ms: 0

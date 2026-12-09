@@ -39,7 +39,7 @@
 | P1-05 | Service Broker | P1-04 | 完成 |
 | P1-06 | fake-agent、ConnectionService 与 CLI 骨架 | P1-02, P1-05 | 完成 |
 | P2-01 | 🔬 Agent 骨架：gRPC、握手、心跳、配置 | P0-04 | 完成 |
-| P2-02 | Agent：Graph 快照与增量 | P2-01 | 未开始 |
+| P2-02 | Agent：Graph 快照与增量 | P2-01 | 完成 |
 | P2-03 | Agent：订阅转发与类型定义 | P2-01 | 未开始 |
 | P2-04 | 🔬 agent-client、CLI 端到端与 agent CI | P1-06, P2-02, P2-03 | 未开始 |
 | P3-01 | Data Engine 实时链路 | P1-06 | 未开始 |

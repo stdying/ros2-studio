@@ -1,6 +1,8 @@
 #include "ros2studio_agent/agent_service.hpp"
 
 #include <chrono>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -29,6 +31,130 @@ std::string version_text(uint32_t major, uint32_t minor)
   return std::to_string(major) + "." + std::to_string(minor);
 }
 
+grpc::Status unknown_session()
+{
+  return error_status(
+    grpc::StatusCode::UNAVAILABLE, v1::ERROR_CODE_UNAVAILABLE,
+    "unknown or expired session; open a new one with Hello");
+}
+
+/// A streaming call rejected before it starts.
+template<typename T>
+class FailedWriter final : public grpc::ServerWriteReactor<T>
+{
+public:
+  explicit FailedWriter(const grpc::Status & status) {this->Finish(status);}
+  void OnDone() override {delete this;}
+};
+
+/// WatchGraph: sends the deltas after the client's cursor one by one, then waits for
+/// changes. A client that falls behind the history ends with RESYNC_REQUIRED, so a slow
+/// client costs no memory.
+class GraphWatch final : public grpc::ServerWriteReactor<v1::GraphDelta>, public Stream
+{
+public:
+  GraphWatch(
+    const GraphStore & graph, StreamRegistry & registry, const std::string & session_id,
+    uint64_t cursor, rclcpp::Logger logger, std::string correlation_id)
+  : graph_(graph), registry_(registry), link_(std::make_shared<StreamLink>()), cursor_(cursor),
+    logger_(std::move(logger)), correlation_id_(std::move(correlation_id))
+  {
+    std::lock_guard<std::mutex> lock(link_->mutex);
+    link_->stream = this;
+    id_ = registry_.add(session_id, link_);
+    // The client learns at once that the watch runs, even if nothing changes for a while.
+    StartSendInitialMetadata();
+    pump_locked();
+  }
+
+  void OnWriteDone(bool ok) override
+  {
+    std::lock_guard<std::mutex> lock(link_->mutex);
+    writing_ = false;
+    if (pending_) {
+      Finish(*pending_);
+      pending_.reset();
+      return;
+    }
+    if (!ok) {
+      finish_locked(grpc::Status(grpc::StatusCode::CANCELLED, "write failed"));
+      return;
+    }
+    pump_locked();
+  }
+
+  void OnCancel() override
+  {
+    std::lock_guard<std::mutex> lock(link_->mutex);
+    finish_locked(grpc::Status::CANCELLED);
+  }
+
+  void OnDone() override
+  {
+    registry_.remove(id_);
+    {
+      std::lock_guard<std::mutex> lock(link_->mutex);
+      link_->stream = nullptr;
+    }
+    delete this;
+  }
+
+  void wake_locked() override {pump_locked();}
+  void close_locked(const grpc::Status & status) override {finish_locked(status);}
+
+private:
+  void pump_locked()
+  {
+    if (writing_ || finishing_) {
+      return;
+    }
+    auto next = graph_.next(cursor_);
+    if (next.resync) {
+      RCLCPP_INFO(
+        logger_, "[%s] graph cursor %llu is no longer known: RESYNC_REQUIRED",
+        correlation_id_.c_str(), static_cast<unsigned long long>(cursor_));
+      finish_locked(
+        error_status(
+          grpc::StatusCode::ABORTED, v1::ERROR_CODE_RESYNC_REQUIRED,
+          "graph cursor " + std::to_string(cursor_) + " is no longer known; take a snapshot"));
+      return;
+    }
+    if (!next.delta) {
+      return;
+    }
+    delta_ = std::move(*next.delta);
+    cursor_ = delta_.cursor();
+    writing_ = true;
+    StartWrite(&delta_);
+  }
+
+  /// Finish() must not overlap a write: it waits for OnWriteDone().
+  void finish_locked(const grpc::Status & status)
+  {
+    if (finishing_) {
+      return;
+    }
+    finishing_ = true;
+    if (writing_) {
+      pending_ = status;
+    } else {
+      Finish(status);
+    }
+  }
+
+  const GraphStore & graph_;
+  StreamRegistry & registry_;
+  const std::shared_ptr<StreamLink> link_;
+  uint64_t id_{0};
+  uint64_t cursor_;
+  v1::GraphDelta delta_;
+  bool writing_{false};
+  bool finishing_{false};
+  std::optional<grpc::Status> pending_;
+  rclcpp::Logger logger_;
+  const std::string correlation_id_;
+};
+
 }  // namespace
 
 grpc::Status error_status(
@@ -42,10 +168,38 @@ grpc::Status error_status(
 
 AgentService::AgentService(
   const AgentConfig & config, AgentInfo info, SessionRegistry & sessions,
-  rclcpp::Clock::SharedPtr ros_clock, rclcpp::Logger logger)
-: config_(config), info_(std::move(info)), sessions_(sessions), ros_clock_(std::move(ros_clock)),
-  logger_(std::move(logger))
+  const GraphStore & graph, rclcpp::Clock::SharedPtr ros_clock, rclcpp::Logger logger)
+: config_(config), info_(std::move(info)), sessions_(sessions), graph_(graph),
+  ros_clock_(std::move(ros_clock)), logger_(std::move(logger))
 {
+}
+
+void AgentService::graph_changed()
+{
+  graph_watches_.wake_all();
+}
+
+void AgentService::close_session(const std::string & session_id)
+{
+  graph_watches_.close_session(session_id, unknown_session());
+}
+
+void AgentService::close_streams()
+{
+  graph_watches_.close_all(
+    error_status(
+      grpc::StatusCode::UNAVAILABLE, v1::ERROR_CODE_UNAVAILABLE, "the Agent is shutting down"));
+}
+
+grpc::Status AgentService::check_session(const v1::RequestHeader & header)
+{
+  if (sessions_.touch(header.session_id())) {
+    return grpc::Status::OK;
+  }
+  RCLCPP_DEBUG(
+    logger_, "[%s] unknown session `%s`", header.correlation_id().c_str(),
+    header.session_id().c_str());
+  return unknown_session();
 }
 
 grpc::ServerUnaryReactor * AgentService::Hello(
@@ -119,14 +273,9 @@ grpc::ServerUnaryReactor * AgentService::Heartbeat(
 {
   const int64_t receive_time = wall_time_ns();
   auto * reactor = context->DefaultReactor();
-  if (!sessions_.touch(request->header().session_id())) {
-    RCLCPP_DEBUG(
-      logger_, "[%s] heartbeat for unknown session `%s`",
-      request->header().correlation_id().c_str(), request->header().session_id().c_str());
-    reactor->Finish(
-      error_status(
-        grpc::StatusCode::UNAVAILABLE, v1::ERROR_CODE_UNAVAILABLE,
-        "unknown or expired session; open a new one with Hello"));
+  const auto session = check_session(request->header());
+  if (!session.ok()) {
+    reactor->Finish(session);
     return reactor;
   }
   reply->set_client_send_time_ns(request->client_send_time_ns());
@@ -137,6 +286,34 @@ grpc::ServerUnaryReactor * AgentService::Heartbeat(
   reply->set_agent_send_time_ns(wall_time_ns());
   reactor->Finish(grpc::Status::OK);
   return reactor;
+}
+
+grpc::ServerUnaryReactor * AgentService::GetGraph(
+  grpc::CallbackServerContext * context, const v1::GetGraphRequest * request, v1::Graph * reply)
+{
+  auto * reactor = context->DefaultReactor();
+  const auto session = check_session(request->header());
+  if (session.ok()) {
+    *reply = graph_.snapshot();
+  }
+  reactor->Finish(session);
+  return reactor;
+}
+
+grpc::ServerWriteReactor<v1::GraphDelta> * AgentService::WatchGraph(
+  grpc::CallbackServerContext * /*context*/, const v1::WatchGraphRequest * request)
+{
+  const auto session = check_session(request->header());
+  if (!session.ok()) {
+    return new FailedWriter<v1::GraphDelta>(session);
+  }
+  RCLCPP_DEBUG(
+    logger_, "[%s] watching the graph from cursor %llu",
+    request->header().correlation_id().c_str(),
+    static_cast<unsigned long long>(request->cursor()));
+  return new GraphWatch(
+    graph_, graph_watches_, request->header().session_id(), request->cursor(), logger_,
+    request->header().correlation_id());
 }
 
 }  // namespace ros2studio_agent

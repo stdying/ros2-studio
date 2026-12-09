@@ -17,7 +17,7 @@ namespace ros2studio_agent
 {
 
 /// Thread-safe table of sessions. A session expires when it has not been touched for
-/// `timeout`; expired sessions are removed lazily and by expire().
+/// `timeout`; expired sessions are removed lazily and by expire(), which reports both.
 class SessionRegistry
 {
 public:
@@ -31,7 +31,8 @@ public:
   std::optional<std::string> open(const std::string & client_id);
   /// Marks a session alive; false when it is unknown or has expired.
   bool touch(const std::string & session_id);
-  /// Removes the expired sessions and returns their ids.
+  /// Removes the expired sessions and returns the ids of all sessions that ended since the
+  /// last call (also those removed lazily by open() and touch()).
   std::vector<std::string> expire();
   std::size_t size() const;
 
@@ -51,6 +52,8 @@ private:
   const Clock clock_;
   mutable std::mutex mutex_;
   std::unordered_map<std::string, Session> sessions_;
+  /// Removed lazily, not yet returned by expire().
+  std::vector<std::string> ended_;
   std::mt19937_64 random_;
 };
 

@@ -46,7 +46,8 @@ message Error {
   string message = 2;
 }
 
-// ROS 2 QoS profile (rmw_qos_profile_t). Unset enums mean "system default".
+// ROS 2 QoS profile (rmw_qos_profile_t). Unset enums mean "system default" (or unknown, for
+// discovered endpoints); unset durations are unspecified and INT64_MAX is infinite.
 message Qos {
   enum Reliability {
     RELIABILITY_UNSPECIFIED = 0;

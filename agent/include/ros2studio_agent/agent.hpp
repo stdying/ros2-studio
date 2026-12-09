@@ -10,6 +10,8 @@
 #include "rclcpp/rclcpp.hpp"
 #include "ros2studio_agent/agent_service.hpp"
 #include "ros2studio_agent/config.hpp"
+#include "ros2studio_agent/graph.hpp"
+#include "ros2studio_agent/graph_monitor.hpp"
 #include "ros2studio_agent/session.hpp"
 
 namespace ros2studio_agent
@@ -33,6 +35,7 @@ public:
   const AgentConfig & config() const {return config_;}
   /// The port actually bound (differs from the configured one when that is 0).
   int port() const {return port_;}
+  const GraphStore & graph() const {return *graph_;}
   /// Stops accepting calls and waits briefly for running ones. Idempotent.
   void shutdown();
 
@@ -40,8 +43,10 @@ private:
   rclcpp::Node::SharedPtr node_;
   AgentConfig config_;
   std::unique_ptr<SessionRegistry> sessions_;
+  std::unique_ptr<GraphStore> graph_;
   std::unique_ptr<AgentService> service_;
   std::unique_ptr<grpc::Server> server_;
+  std::unique_ptr<GraphMonitor> graph_monitor_;
   rclcpp::TimerBase::SharedPtr expiry_timer_;
   int port_{0};
 };

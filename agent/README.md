@@ -30,7 +30,7 @@ cargo xtask agent --container jazzy                # 在 arm64 主机（ARM 开�
 交叉编译：
 - 镜像 `ros2studio-agent-cross:<distro>-arm64-*`：在原生构建镜像上加 `g++-aarch64-linux-gnu`、`qemu-user`，以及作为 `/sysroot` 的 arm64 `ros:<distro>-ros-base` 文件系统（按 digest 拉取，不会改动本地 `ros:<distro>-ros-base` 标签的架构）和 arm64 的 OpenSSL、zlib 开发包。整个过程不需要 binfmt / 特权容器。
 - gRPC 编两份：x86_64 版（`target/agent/<distro>-container/grpc-*`，与原生构建共用）提供 protoc 和 `grpc_cpp_plugin`；arm64 版（`target/agent/<distro>-arm64-cross/grpc-*`）提供库。
-- Agent 用 `cmake/aarch64-linux-gnu.cmake` 构建；ament 的 linter 只在原生构建中运行，gtest 可执行文件逐个在 `qemu-aarch64 -L /sysroot` 下运行。
+- Agent 用 `cmake/aarch64-linux-gnu.cmake` 构建；ament 的 linter 只在原生构建中运行，gtest 可执行文件逐个在 `qemu-aarch64 -L /sysroot` 下运行。qemu-user 中不同 DDS participant 之间发现不了彼此，所以依赖其他 participant 的用例（`*WithPeers.*`）在 qemu 下跳过；它们在 arm64 原生构建（CI 的 `ubuntu-24.04-arm`）中运行。
 - 产物在 `target/agent/<distro>-arm64-cross/install/`。
 
 ## 运行
@@ -41,7 +41,7 @@ ros2 launch ros2studio_agent agent.launch.py [params_file:=my_agent.yaml]
 ros2 run ros2studio_agent agent --ros-args --params-file config/agent.yaml
 ```
 
-参数见 `config/agent.yaml`：监听地址与端口（默认 `127.0.0.1:50151`；非回环地址在支持 TLS 与令牌（P7-02）之前拒绝启动）、`robot_id`、心跳间隔、会话数与各项限额。
+参数见 `config/agent.yaml`：监听地址与端口（默认 `127.0.0.1:50151`；非回环地址在支持 TLS 与令牌（P7-02）之前拒绝启动）、`robot_id`、心跳间隔、会话数与各项限额、Graph 增量历史长度与可选的轮询周期。
 
 ## 结构
 
@@ -49,9 +49,12 @@ ros2 run ros2studio_agent agent --ros-args --params-file config/agent.yaml
 | --- | --- |
 | `src/config.cpp` | 参数声明、校验（§14.1） |
 | `src/session.cpp` | 会话表：Hello 打开，Heartbeat 续期，三个心跳周期未续期即过期 |
-| `src/agent_service.cpp` | gRPC 服务（callback API）：Hello / Heartbeat，其余 rpc 暂为 UNIMPLEMENTED |
+| `src/agent_service.cpp` | gRPC 服务（callback API）：Hello / Heartbeat、GetGraph / WatchGraph，其余 rpc 暂为 UNIMPLEMENTED |
+| `src/graph.cpp` | Graph 状态、差分、Action 推断；`GraphStore`：单调 cursor 与有界增量历史 |
+| `src/graph_monitor.cpp` | 独立线程：收到 ROS Graph 事件后采集整张 Graph 交给 `GraphStore` 差分 |
+| `src/streams.cpp` | 服务端流登记表：有新数据时唤醒，会话过期或 Agent 退出时结束流 |
 | `src/agent.cpp` | 组装节点 `ros2studio_agent` 与 gRPC 服务端；gRPC 在自己的线程上，与 rclcpp executor 互不阻塞 |
-| `test/` | 配置、会话、握手（gRPC 测试客户端）与目标 Distribution 能力探测 |
+| `test/` | 配置、会话、握手（gRPC 测试客户端）、Graph 模型与 GetGraph / WatchGraph、目标 Distribution 能力探测 |
 | `cmake/aarch64-linux-gnu.cmake` | arm64 交叉编译的 CMake toolchain 文件 |
 
 ## tools/

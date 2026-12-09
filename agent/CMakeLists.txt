@@ -85,7 +85,10 @@ add_library(ros2studio_agent_core STATIC
   src/agent.cpp
   src/agent_service.cpp
   src/config.cpp
-  src/session.cpp)
+  src/graph.cpp
+  src/graph_monitor.cpp
+  src/session.cpp
+  src/streams.cpp)
 target_include_directories(ros2studio_agent_core PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 target_compile_options(ros2studio_agent_core PRIVATE ${AGENT_WARNINGS})
@@ -113,7 +116,7 @@ if(BUILD_TESTING)
   endif()
 
   find_package(ament_cmake_gtest REQUIRED)
-  foreach(name config session handshake)
+  foreach(name config session handshake graph)
     ament_add_gtest(test_${name} test/test_${name}.cpp TIMEOUT 60)
     target_compile_options(test_${name} PRIVATE ${AGENT_WARNINGS})
     target_link_libraries(test_${name} ros2studio_agent_core)
@@ -130,6 +133,17 @@ if(BUILD_TESTING)
     ${rcl_interfaces_TARGETS}
     ${std_msgs_TARGETS}
     rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp)
+
+  # GetGraph / WatchGraph against peers in their own contexts (own DDS participants).
+  find_package(rclcpp_action REQUIRED)
+  find_package(tf2_msgs REQUIRED)
+  ament_add_gtest(test_graph_watch test/test_graph_watch.cpp TIMEOUT 180)
+  target_compile_options(test_graph_watch PRIVATE ${AGENT_WARNINGS})
+  target_link_libraries(test_graph_watch
+    ros2studio_agent_core
+    rclcpp_action::rclcpp_action
+    ${std_msgs_TARGETS}
+    ${tf2_msgs_TARGETS})
 endif()
 
 ament_package()

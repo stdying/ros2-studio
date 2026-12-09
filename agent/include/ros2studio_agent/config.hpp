@@ -35,6 +35,10 @@ struct AgentConfig
   uint64_t send_queue_bytes{64u << 20};
   /// Largest gRPC message the Agent accepts.
   uint32_t max_receive_message_bytes{16u << 20};
+  /// Graph deltas kept for WatchGraph; an older cursor gets RESYNC_REQUIRED.
+  uint32_t graph_history{1000};
+  /// Collect the graph this often in addition to graph events; 0: events only.
+  uint32_t graph_poll_interval_ms{0};
 };
 
 /// The configuration cannot be used; the Agent refuses to start.

@@ -79,6 +79,12 @@ std::vector<std::string> validate(const AgentConfig & config)
   if (config.max_receive_message_bytes < 4096) {
     problems.push_back("max_receive_message_bytes must be at least 4096");
   }
+  if (config.graph_history == 0) {
+    problems.push_back("graph_history must be at least 1");
+  }
+  if (config.graph_poll_interval_ms != 0 && config.graph_poll_interval_ms < 100) {
+    problems.push_back("graph_poll_interval_ms must be 0 (events only) or at least 100");
+  }
   return problems;
 }
 
@@ -118,6 +124,12 @@ AgentConfig declare_config(rclcpp::Node & node)
   c.max_receive_message_bytes = static_cast<uint32_t>(declare_int(
       node, "max_receive_message_bytes", c.max_receive_message_bytes, 0,
       std::numeric_limits<int32_t>::max(), "Largest gRPC request the Agent accepts"));
+  c.graph_history = static_cast<uint32_t>(declare_int(
+      node, "graph_history", c.graph_history, 0, u32,
+      "Graph deltas kept for WatchGraph; older cursors must take a new snapshot"));
+  c.graph_poll_interval_ms = static_cast<uint32_t>(declare_int(
+      node, "graph_poll_interval_ms", c.graph_poll_interval_ms, 0, u32,
+      "Also collect the graph this often, besides graph events; 0: events only"));
 
   const auto problems = validate(c);
   if (!problems.empty()) {

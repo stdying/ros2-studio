@@ -46,7 +46,9 @@ TEST(Config, RejectsUnusableLimits)
   c.send_queue_messages = 0;
   c.max_rate_hz = -1.0;
   c.max_receive_message_bytes = 100;
-  EXPECT_EQ(ros2studio_agent::validate(c).size(), 5u);
+  c.graph_history = 0;
+  c.graph_poll_interval_ms = 50;
+  EXPECT_EQ(ros2studio_agent::validate(c).size(), 7u);
 }
 
 TEST(Config, FormatsEndpoints)
@@ -77,8 +79,11 @@ TEST_F(ConfigFromParameters, ReadsDefaultsAndOverrides)
 
   const auto c = read(
     {rclcpp::Parameter("port", 0), rclcpp::Parameter("robot_id", "r1"),
-      rclcpp::Parameter("max_message_bytes", 1024), rclcpp::Parameter("max_rate_hz", 5.0)});
+      rclcpp::Parameter("max_message_bytes", 1024), rclcpp::Parameter("max_rate_hz", 5.0),
+      rclcpp::Parameter("graph_history", 3), rclcpp::Parameter("graph_poll_interval_ms", 500)});
   EXPECT_EQ(c.port, 0);
+  EXPECT_EQ(c.graph_history, 3u);
+  EXPECT_EQ(c.graph_poll_interval_ms, 500u);
   EXPECT_EQ(c.robot_id, "r1");
   EXPECT_EQ(c.max_message_bytes, 1024u);
   EXPECT_DOUBLE_EQ(c.max_rate_hz, 5.0);

@@ -19,7 +19,9 @@ std::optional<std::string> SessionRegistry::open(const std::string & client_id)
 {
   std::lock_guard<std::mutex> lock(mutex_);
   const auto now = clock_();
-  expire_locked(now);
+  for (auto & id : expire_locked(now)) {
+    ended_.push_back(std::move(id));
+  }
   if (sessions_.size() >= max_sessions_) {
     return std::nullopt;
   }
@@ -40,6 +42,7 @@ bool SessionRegistry::touch(const std::string & session_id)
     return false;
   }
   if (now - it->second.last_seen > timeout_) {
+    ended_.push_back(it->first);
     sessions_.erase(it);
     return false;
   }
@@ -50,7 +53,12 @@ bool SessionRegistry::touch(const std::string & session_id)
 std::vector<std::string> SessionRegistry::expire()
 {
   std::lock_guard<std::mutex> lock(mutex_);
-  return expire_locked(clock_());
+  auto ended = std::move(ended_);
+  ended_.clear();
+  for (auto & id : expire_locked(clock_())) {
+    ended.push_back(std::move(id));
+  }
+  return ended;
 }
 
 std::size_t SessionRegistry::size() const

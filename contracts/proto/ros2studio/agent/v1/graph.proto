@@ -1,8 +1,12 @@
 // ROS graph: snapshot and increments (spec §6.3, §10.1).
 //
 // The client takes a snapshot (GetGraph), then watches from its cursor (WatchGraph); the
-// two together have no gap. A cursor the Agent no longer remembers fails with
-// RESYNC_REQUIRED and the client takes a new snapshot.
+// two together have no gap. A cursor the Agent no longer remembers (too old, or from an
+// earlier Agent process) ends WatchGraph with gRPC ABORTED and ERROR_CODE_RESYNC_REQUIRED;
+// the client takes a new snapshot. Cursors grow by one per delta.
+//
+// Topics and services are reported as the ROS graph has them, hidden ones included (such
+// as `/a/_action/feedback`); hiding them is up to the client.
 
 syntax = "proto3";
 
@@ -20,7 +24,8 @@ message Node {
 
 // One publisher or subscriber of a topic.
 message Endpoint {
-  // Fully qualified node name.
+  // Fully qualified node name; empty while discovery has not yet told which node the
+  // endpoint belongs to (a later delta fills it in).
   string node = 1;
   string type = 2;
   Qos qos = 3;
@@ -70,8 +75,8 @@ message WatchGraphRequest {
   uint64 cursor = 2;
 }
 
-// Changes since the previous cursor. Changed entities are sent whole and replace the
-// client's entry with the same name; removed ones are listed by name.
+// Changes since the previous cursor (`cursor - 1`). Changed entities are sent whole and
+// replace the client's entry with the same name; removed ones are listed by name.
 message GraphDelta {
   uint64 cursor = 1;
   repeated Node nodes_changed = 2;

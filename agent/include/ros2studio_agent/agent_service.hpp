@@ -13,7 +13,9 @@
 #include "rclcpp/logger.hpp"
 #include "ros2studio/agent/v1/agent.grpc.pb.h"
 #include "ros2studio_agent/config.hpp"
+#include "ros2studio_agent/graph.hpp"
 #include "ros2studio_agent/session.hpp"
+#include "ros2studio_agent/streams.hpp"
 
 namespace ros2studio_agent
 {
@@ -48,7 +50,14 @@ class AgentService final : public v1::Agent::CallbackService
 public:
   AgentService(
     const AgentConfig & config, AgentInfo info, SessionRegistry & sessions,
-    rclcpp::Clock::SharedPtr ros_clock, rclcpp::Logger logger);
+    const GraphStore & graph, rclcpp::Clock::SharedPtr ros_clock, rclcpp::Logger logger);
+
+  /// The graph changed: running WatchGraph calls send what is new.
+  void graph_changed();
+  /// Ends the streams of a session that expired.
+  void close_session(const std::string & session_id);
+  /// Ends all streams, before the server shuts down.
+  void close_streams();
 
   grpc::ServerUnaryReactor * Hello(
     grpc::CallbackServerContext * context, const v1::HelloRequest * request,
@@ -56,15 +65,24 @@ public:
   grpc::ServerUnaryReactor * Heartbeat(
     grpc::CallbackServerContext * context, const v1::HeartbeatRequest * request,
     v1::HeartbeatReply * reply) override;
+  grpc::ServerUnaryReactor * GetGraph(
+    grpc::CallbackServerContext * context, const v1::GetGraphRequest * request,
+    v1::Graph * reply) override;
+  grpc::ServerWriteReactor<v1::GraphDelta> * WatchGraph(
+    grpc::CallbackServerContext * context, const v1::WatchGraphRequest * request) override;
 
 private:
   grpc::Status hello(
     grpc::CallbackServerContext & context, const v1::HelloRequest & request,
     v1::Welcome & reply);
+  /// OK when `header` names a live session (and keeps it alive), else UNAVAILABLE.
+  grpc::Status check_session(const v1::RequestHeader & header);
 
   const AgentConfig config_;
   const AgentInfo info_;
   SessionRegistry & sessions_;
+  const GraphStore & graph_;
+  StreamRegistry graph_watches_;
   rclcpp::Clock::SharedPtr ros_clock_;
   rclcpp::Logger logger_;
 };
