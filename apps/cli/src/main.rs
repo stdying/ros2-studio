@@ -108,11 +108,15 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn args(line: &str) -> Result<Args, String> {
-        parse(line.split_whitespace().map(str::to_owned)).map_err(|e| {
-            assert!(e.is_usage());
-            e.to_string()
-        })
+    fn args(line: &str) -> Result<Args, CliError> {
+        parse(line.split_whitespace().map(str::to_owned))
+    }
+
+    /// The message of a usage error.
+    fn usage(line: &str) -> String {
+        let error = args(line).err().unwrap();
+        assert!(error.is_usage());
+        error.to_string()
     }
 
     #[test]
@@ -121,11 +125,11 @@ mod tests {
         assert_eq!(a.fakes.len(), 2);
         assert!(matches!(a.command, Command::Echo { ref topic, json: true, count: Some(3) } if topic == "/scan"));
         assert!(matches!(args("--agent 10.0.0.5:7600 --token t graph").unwrap().command, Command::Graph));
-        assert_eq!(args("connect").err().unwrap(), "no connection given (`--fake` or `--agent`)");
-        assert_eq!(args("--fake a.json echo").err().unwrap(), "`echo` needs a topic");
-        assert_eq!(args("--fake a.json echo /x --count x").err().unwrap(), "`--count` needs a number, not `x`");
-        assert_eq!(args("--fake a.json echo /x --fast").err().unwrap(), "unknown option `--fast` for `echo`");
-        assert_eq!(args("--fake").err().unwrap(), "`--fake` needs a value");
-        assert_eq!(args("--fake a.json").err().unwrap(), "no command given");
+        assert_eq!(usage("connect"), "no connection given (`--fake` or `--agent`)");
+        assert_eq!(usage("--fake a.json echo"), "`echo` needs a topic");
+        assert_eq!(usage("--fake a.json echo /x --count x"), "`--count` needs a number, not `x`");
+        assert_eq!(usage("--fake a.json echo /x --fast"), "unknown option `--fast` for `echo`");
+        assert_eq!(usage("--fake"), "`--fake` needs a value");
+        assert_eq!(usage("--fake a.json"), "no command given");
     }
 }

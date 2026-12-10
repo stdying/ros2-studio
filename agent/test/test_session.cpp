@@ -100,9 +100,12 @@ TEST_F(Sessions, AReconnectingClientReplacesItsPreviousSession)
   const auto a = sessions.open("client-a");
   const auto b = sessions.open("client-b");
   ASSERT_TRUE(a && b);
-  EXPECT_FALSE(sessions.open("client-c", *a));
-  const auto again = sessions.open("client-a", *a);
+  bool replaced = true;
+  EXPECT_FALSE(sessions.open("client-c", *a, &replaced));
+  EXPECT_FALSE(replaced);
+  const auto again = sessions.open("client-a", *a, &replaced);
   ASSERT_TRUE(again);
+  EXPECT_TRUE(replaced);
   EXPECT_NE(*again, *a);
   EXPECT_FALSE(sessions.touch(*a));
   EXPECT_TRUE(sessions.touch(*b));

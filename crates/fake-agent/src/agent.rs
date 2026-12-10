@@ -68,6 +68,8 @@ struct State {
     denied_topics: HashSet<String>,
     sequences: BTreeMap<String, u64>,
     sessions: u64,
+    /// `Hello.previous_session` of each session opened, in order.
+    previous_sessions: Vec<Option<String>>,
 }
 
 /// A scriptable fake Agent (spec §15.1 Integration). Cheap to clone; clones share state.
@@ -107,6 +109,7 @@ impl FakeAgent {
             denied_topics: HashSet::new(),
             sequences: BTreeMap::new(),
             sessions: 0,
+            previous_sessions: Vec::new(),
         };
         FakeAgent { state: Arc::new(Mutex::new(state)), clock }
     }
@@ -183,6 +186,12 @@ impl FakeAgent {
     /// Sessions opened so far.
     pub fn sessions(&self) -> u64 {
         self.state().sessions
+    }
+
+    /// The `previous_session` each opened session's Hello named, in order (session ids are
+    /// `fake-1`, `fake-2`, ...).
+    pub fn previous_sessions(&self) -> Vec<Option<String>> {
+        self.state().previous_sessions.clone()
     }
 
     /// Open `watch_graph` streams.
@@ -411,6 +420,7 @@ impl RosLink for FakeAgent {
                 }
             }
             state.sessions += 1;
+            state.previous_sessions.push(hello.previous_session.clone());
             Ok(Welcome {
                 session_id: format!("fake-{}", state.sessions),
                 agent_version: "fake".into(),

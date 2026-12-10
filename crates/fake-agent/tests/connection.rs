@@ -566,6 +566,17 @@ fn a_subscription_refused_for_a_limit_leaves_the_connection_alone() {
     h.settle();
     assert_eq!(h.took("r1"), [Connecting, Syncing, Live]);
     assert_eq!(agent.sessions(), 1);
+    let status = h.service.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
+    assert_eq!(status.error.unwrap().code, ErrorCode::ResourceExhausted);
+    // A limit is a passing reason: the stream is tried again after the backoff, alone.
+    h.clock.advance(Duration::from_secs(1));
+    h.pump_until("the retried subscription", |_| agent.subscriber_count("/chatter") == 1);
+    let status = h.service.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
+    assert_eq!(status.error, None);
+    agent.publish_json("/chatter", &json!({"data": "after the retry"})).unwrap();
+    h.pump_until("the message", |h| !h.received.is_empty());
+    assert_eq!(h.texts(), ["agent:r1: after the retry"]);
+    assert_eq!(agent.sessions(), 1);
 }
 
 #[test]
@@ -587,6 +598,7 @@ fn messages_are_timed_with_the_offset_of_their_own_session() {
     agent.set_clock(9_000_000, 0.0);
     agent.drop_connections();
     h.until_state("r1", Reconnecting);
+    assert_eq!(h.info("r1").clock_offset_ns, None);
     h.clock.advance(Duration::from_secs(1));
     h.until_state("r1", Live);
     wait_for_subscriber(&mut h, &agent);
@@ -595,6 +607,8 @@ fn messages_are_timed_with_the_offset_of_their_own_session() {
     h.pump_until("two", |h| !h.received.is_empty());
     let two = h.received.remove(0);
     assert_eq!(two.timeline_time_ns, two.log_time_ns - 9_000_000);
+    // The second Hello named the first session, so the Agent can end it at once.
+    assert_eq!(agent.previous_sessions(), [None, Some("fake-1".to_owned())]);
 }
 
 #[test]
@@ -628,4 +642,31 @@ fn endless_resyncs_back_off() {
     assert_eq!(h.info("r1").last_error.unwrap().code, ErrorCode::ResyncRequired);
     h.clock.advance(Duration::from_secs(1));
     h.until_state("r1", Live);
+}
+
+/// A watch that keeps answering RESYNC_REQUIRED although the snapshots succeed: the backoff
+/// grows from session to session instead of starting over with each snapshot.
+#[test]
+fn endless_watch_resyncs_back_off_more_and_more() {
+    let mut h = harness();
+    let agent = h.agent("r1");
+    for _ in 0..3 * (ros2studio_application::services::connection::MAX_RESYNCS + 1) {
+        agent.fail_next(Call::WatchGraph, LinkError::ResyncRequired);
+    }
+    h.connect("r1", None);
+    h.until_state("r1", Reconnecting);
+    assert_eq!(h.info("r1").retry_in, Some(Duration::from_secs(1)));
+    h.clock.advance(Duration::from_secs(1));
+    h.pump_until("the second failure", |h| h.info("r1").attempts == 2);
+    assert_eq!(h.info("r1").retry_in, Some(Duration::from_secs(2)));
+    h.clock.advance(Duration::from_secs(2));
+    h.pump_until("the third failure", |h| h.info("r1").attempts == 3);
+    assert_eq!(h.info("r1").retry_in, Some(Duration::from_secs(4)));
+    // The watch works again: once a delta is applied, the backoff starts over.
+    h.clock.advance(Duration::from_secs(4));
+    h.until_state("r1", Live);
+    wait_for_watch(&mut h, &agent);
+    agent.add_node("/new");
+    h.pump_until("the delta", |h| h.service.call(|s, _| s.graph(&source("r1")).unwrap().nodes.len()).unwrap() == 2);
+    assert_eq!(h.info("r1").attempts, 0);
 }

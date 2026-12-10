@@ -32,24 +32,32 @@ SessionRegistry::SessionRegistry(
 }
 
 std::optional<std::string> SessionRegistry::open(
-  const std::string & client_id, const std::string & previous)
+  const std::string & client_id, const std::string & previous, bool * replaced)
 {
+  // Drawn first: when the random source fails (throws), nothing has changed.
+  std::string id = new_id();
   std::lock_guard<std::mutex> lock(mutex_);
   const auto now = clock_();
-  for (auto & id : expire_locked(now)) {
-    ended_.push_back(std::move(id));
+  for (auto & ended : expire_locked(now)) {
+    ended_.push_back(std::move(ended));
+  }
+  if (replaced != nullptr) {
+    *replaced = false;
   }
   if (!previous.empty()) {
     const auto it = sessions_.find(previous);
     if (it != sessions_.end() && it->second.client_id == client_id) {
       ended_.push_back(it->first);
       sessions_.erase(it);
+      if (replaced != nullptr) {
+        *replaced = true;
+      }
     }
   }
   if (sessions_.size() >= max_sessions_) {
     return std::nullopt;
   }
-  std::string id = new_id();
+  // 128 random bits do not collide in practice; checked anyway.
   while (sessions_.count(id) != 0) {
     id = new_id();
   }

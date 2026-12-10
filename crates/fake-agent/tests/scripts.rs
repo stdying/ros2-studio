@@ -79,3 +79,22 @@ fn events_during_an_offline_window_keep_their_times() {
     let graph = runtime.block_on(ros2studio_application::port::RosLink::get_graph(&agent)).unwrap();
     assert!(graph.nodes.iter().any(|n| n.name == "/during"));
 }
+
+/// Aborting the script's tasks also stops the end of an offline window.
+#[test]
+fn aborting_the_script_stops_its_offline_windows() {
+    let script = Script::parse(r#"{"robot_id": "r", "events": [{"after_ms": 100, "action": "offline", "for_ms": 1000}]}"#).unwrap();
+    let agent = script.build(FakeAgent::new("r")).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
+    let tasks = script.run(&agent, runtime.handle()).unwrap();
+    runtime.block_on(async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!agent.is_online());
+        for task in &tasks {
+            task.abort();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+        // Nobody brings it back: the script stopped.
+        assert!(!agent.is_online());
+    });
+}

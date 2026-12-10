@@ -132,7 +132,7 @@ mod tests {
 
         let stamp = session.bump(&connection);
         let l = Arc::clone(&link);
-        let hello = Hello { protocol_version: PROTOCOL_VERSION, client_id: "test".into(), token: None };
+        let hello = Hello { protocol_version: PROTOCOL_VERSION, client_id: "test".into(), token: None, previous_session: None };
         spawn_async(rt.handle(), session.token().clone(), post.clone(), async move { l.hello(hello).await }, move |r| {
             Msg::Welcome(stamp, Box::new(r))
         });

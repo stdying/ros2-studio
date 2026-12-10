@@ -36,6 +36,9 @@ pub struct Hello {
     pub protocol_version: ProtocolVersion,
     pub client_id: String,
     pub token: Option<Secret>,
+    /// The session this client had with the Agent before: the Agent ends it at once
+    /// instead of keeping it until it expires (`HelloRequest.previous_session_id`).
+    pub previous_session: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug)]

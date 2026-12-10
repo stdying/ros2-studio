@@ -1,5 +1,6 @@
 #include "ros2studio_agent/graph_monitor.hpp"
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <string>
@@ -19,6 +20,8 @@ namespace
 constexpr std::chrono::milliseconds kSettle{50};
 /// Collections of one change that may come out incomplete before the result is used.
 constexpr int kMaxIncomplete = 3;
+/// Longest pause between two repetitions of a failing collection.
+constexpr std::chrono::milliseconds kMaxRetryDelay{1000};
 
 /// rmw_dds_common's placeholder for an endpoint whose participant has not yet announced its
 /// nodes; a later graph event fills in the name.
@@ -172,10 +175,14 @@ void GraphMonitor::run()
   const auto context = node_->get_node_base_interface()->get_context();
   // Collections of the current change so far that had to be repeated.
   int repeated = collect_first_ ? 1 : 0;
+  // Until one collection has succeeded, the store has no graph at all: keep trying (the
+  // event that would trigger the next try may be long in coming).
+  bool collected = !collect_first_;
   while (!stop_ && context->is_valid()) {
     bool by_event = true;
     if (repeated > 0) {
-      std::this_thread::sleep_for(kSettle);
+      const std::chrono::milliseconds pause = kSettle * repeated;
+      std::this_thread::sleep_for(std::min(pause, kMaxRetryDelay));
     } else {
       try {
         node_->wait_for_graph_change(event_, wait);
@@ -199,11 +206,15 @@ void GraphMonitor::run()
     }
     // Events of the change being collected are covered by this collection.
     event_->check_and_clear();
-    // Repeated until it succeeds; one that keeps failing waits for the next change.
-    if (collect(by_event, repeated) || repeated >= kMaxIncomplete) {
+    // Repeated until it succeeds; one that keeps failing waits for the next change, unless
+    // there has never been a graph.
+    if (collect(by_event, repeated)) {
+      repeated = 0;
+      collected = true;
+    } else if (collected && repeated >= kMaxIncomplete) {
       repeated = 0;
     } else {
-      ++repeated;
+      repeated = std::min(repeated + 1, 1000);
     }
   }
 }

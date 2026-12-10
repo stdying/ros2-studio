@@ -187,11 +187,12 @@ protected:
     publisher_node = std::make_shared<rclcpp::Node>("subscribe_test_publisher");
   }
 
-  std::string hello()
+  std::string hello(const std::string & previous = {})
   {
     v1::HelloRequest request;
     request.mutable_protocol_version()->set_major(1);
     request.set_client_id("subscribe-test");
+    request.set_previous_session_id(previous);
     v1::Welcome welcome;
     grpc::ClientContext ctx;
     EXPECT_TRUE(stub->Hello(&ctx, request, &welcome).ok());
@@ -624,6 +625,27 @@ TEST_F(Subscribe, SessionEndReleasesItsSubscriptions)
   EXPECT_EQ(status.error_code(), grpc::StatusCode::UNAVAILABLE);
   EXPECT_EQ(error_of(status).code(), v1::ERROR_CODE_UNAVAILABLE);
   ASSERT_TRUE(wait_for([&]() {return agent->topics().size() == 0;}));
+}
+
+// A client that reconnects names its previous session: its streams end at once, without
+// waiting for the session to expire.
+TEST_F(Subscribe, AReplacedSessionEndsItsStreamsAtOnce)
+{
+  start({rclcpp::Parameter("heartbeat_interval_ms", 60000)});
+  auto publisher = publisher_node->create_publisher<String>("/replaced", 10);
+  auto old = subscribed("/replaced", "");
+  EXPECT_EQ(agent->topics().size(), 1u);
+  const auto started = std::chrono::steady_clock::now();
+  session_id = hello(session_id);
+  v1::SubscribeEvent event;
+  while (old->reader->Read(&event)) {
+  }
+  EXPECT_EQ(old->reader->Finish().error_code(), grpc::StatusCode::UNAVAILABLE);
+  EXPECT_LT(std::chrono::steady_clock::now() - started, 5s);
+  ASSERT_TRUE(wait_for([&]() {return agent->topics().size() == 0;}));
+  // The new session works.
+  auto fresh = subscribed("/replaced", "");
+  EXPECT_EQ(agent->topics().size(), 1u);
 }
 
 TEST_F(Subscribe, SubscriptionsPerSessionAreLimited)

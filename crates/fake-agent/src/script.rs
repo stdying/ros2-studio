@@ -197,25 +197,29 @@ impl Script {
         tasks.push(runtime.spawn(async move {
             let start = tokio::time::Instant::now();
             let offline = Arc::new(AtomicUsize::new(0));
+            // The ends of offline windows; owned here, so aborting this task aborts them.
+            let mut restores = tokio::task::JoinSet::new();
             for event in events {
                 tokio::time::sleep_until(start + Duration::from_millis(event.after_ms)).await;
-                apply(&agent, &script, &event.action, &offline);
+                apply(&agent, &script, &event.action, &offline, &mut restores);
             }
+            while restores.join_next().await.is_some() {}
         }));
         Ok(tasks)
     }
 }
 
-/// Carries out one event without waiting: an `offline` window ends in a task of its own,
-/// so later events keep their times. `offline` counts the windows still open.
-fn apply(agent: &FakeAgent, script: &Script, action: &Action, offline: &Arc<AtomicUsize>) {
+/// Carries out one event without waiting: an `offline` window ends in a task of its own
+/// (in `restores`), so later events keep their times. `offline` counts the windows still
+/// open.
+fn apply(agent: &FakeAgent, script: &Script, action: &Action, offline: &Arc<AtomicUsize>, restores: &mut tokio::task::JoinSet<()>) {
     match action {
         Action::DropConnections => agent.drop_connections(),
         Action::Offline { for_ms } => {
             offline.fetch_add(1, Ordering::SeqCst);
             agent.set_online(false);
             let (agent, offline, duration) = (agent.clone(), Arc::clone(offline), Duration::from_millis(*for_ms));
-            tokio::spawn(async move {
+            restores.spawn(async move {
                 tokio::time::sleep(duration).await;
                 if offline.fetch_sub(1, Ordering::SeqCst) == 1 {
                     agent.set_online(true);

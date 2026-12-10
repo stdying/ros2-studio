@@ -92,6 +92,9 @@ struct Connection {
     clock_offset_known: bool,
     /// `RESYNC_REQUIRED` answers since the last applied delta (see [`MAX_RESYNCS`]).
     resyncs: u32,
+    /// The last session failed on resyncs: a Graph snapshot alone does not prove the next
+    /// one healthy, so the backoff only starts over once a delta is applied.
+    resync_failed: bool,
 }
 
 struct TopicStream {
@@ -99,7 +102,12 @@ struct TopicStream {
     source: SourceId,
     topic: String,
     gate: Arc<Gate>,
+    /// Why the stream stopped. A refusal (permission, unknown topic) stays; a passing
+    /// failure (`transient`) is retried within the session and cleared by the next one.
     error: Option<ErrorInfo>,
+    transient: bool,
+    /// Passing failures in a row, for the retry backoff.
+    failures: u32,
 }
 
 impl ConnectionServiceImpl {
@@ -166,6 +174,8 @@ impl Machine<'_> {
         for s in self.streams.iter().filter(|s| s.source == c.target.source_id) {
             s.gate.close();
         }
+        // The offset belongs to the session: none is known until the next one measures it.
+        c.clock_offset_known = false;
     }
 
     /// `Connecting` under a new connection generation.
@@ -173,12 +183,15 @@ impl Machine<'_> {
         self.end_session(c);
         c.generation.bump();
         c.retry_in = None;
-        // A new session may be with a restarted Agent and another clock.
-        c.clock_offset_known = false;
         c.resyncs = 0;
         self.transition(c, ConnectionState::Connecting, None);
         let stamp = c.hello.bump(&c.generation);
-        let hello = Hello { protocol_version: PROTOCOL_VERSION, client_id: self.deps.client_id.clone(), token: c.target.token.clone() };
+        let hello = Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_id: self.deps.client_id.clone(),
+            token: c.target.token.clone(),
+            previous_session: c.welcome.as_ref().map(|w| w.session_id.clone()),
+        };
         let (link, source) = (Arc::clone(&c.link), c.target.source_id.clone());
         spawn_async(
             &self.deps.runtime,
@@ -225,6 +238,10 @@ impl Machine<'_> {
     fn start_streams(&mut self, c: &Connection) {
         self.streams.retain(|s| s.gate.is_open());
         let source = c.target.source_id.clone();
+        // A new session tries again what failed for a passing reason.
+        for s in self.streams.iter_mut().filter(|s| s.source == source && s.transient) {
+            (s.error, s.transient, s.failures) = (None, false, 0);
+        }
         for i in 0..self.streams.len() {
             if self.streams[i].source == source && self.streams[i].error.is_none() {
                 self.start_stream(c, i);
@@ -236,6 +253,7 @@ impl Machine<'_> {
     fn resync(&mut self, c: &mut Connection) {
         c.resyncs += 1;
         if c.resyncs > MAX_RESYNCS {
+            c.resync_failed = true;
             return self.fail(c, LinkError::ResyncRequired);
         }
         self.transition(c, ConnectionState::Syncing, None);
@@ -279,7 +297,9 @@ impl Machine<'_> {
             };
             token.run_until_cancelled(watch).await;
         });
-        c.attempts = 0;
+        if !c.resync_failed {
+            c.attempts = 0;
+        }
         self.transition(c, ConnectionState::Live, None);
     }
 
@@ -339,17 +359,37 @@ impl Machine<'_> {
         if matches!(error, LinkError::Unavailable | LinkError::Unauthenticated | LinkError::Incompatible { .. }) {
             return self.fail(c, error);
         }
-        // Refused by the Agent (permission, unknown topic, a limit such as the number of
-        // subscriptions): this stream stops, the connection goes on. Retrying the whole
-        // connection would subscribe everything again and hit the same refusal.
+        // Otherwise only this stream stops; the connection goes on (retrying the whole
+        // connection would subscribe everything again and hit the same refusal). A refusal
+        // (permission, unknown topic, bad request) stays; anything else (a limit such as the
+        // number of subscriptions, a deadline, an Agent error) is retried with backoff.
+        let transient =
+            !matches!(error, LinkError::PermissionDenied | LinkError::NotFound | LinkError::InvalidArgument | LinkError::Unimplemented);
         let info = ErrorInfo::from(error);
+        let Some(stamp) = c.streams_stamp else { return };
         if let Some(s) = self.streams.iter_mut().find(|s| s.id == stream) {
             s.gate.close();
             s.error = Some(info.clone());
+            s.transient = transient;
+            if transient {
+                s.failures += 1;
+                let msg = ConnectionMsg::from(Msg::StreamRetry { source: c.target.source_id.clone(), stamp, stream });
+                // Not cancelled: a retry of an ended session is dropped by its stamp.
+                let _ = post_after(self.deps.clock.as_ref(), backoff(s.failures), Arc::clone(&self.deps.post), msg);
+            }
             if let Some(ctx) = self.ctx {
                 ctx.emit(SubscriptionFailed { source: s.source.clone(), stream, topic: s.topic.clone(), error: info });
             }
         }
+    }
+
+    /// A transiently failed stream is due: open it again if the session is still the same.
+    fn stream_retry(&mut self, c: &Connection, stream: StreamId) {
+        self.streams.retain(|s| s.gate.is_open());
+        let Some(index) = self.streams.iter().position(|s| s.id == stream && s.transient) else { return };
+        self.streams[index].error = None;
+        self.streams[index].transient = false;
+        self.start_stream(c, index);
     }
 }
 
@@ -394,6 +434,7 @@ impl ConnectionService for ConnectionServiceImpl {
             clock_offset_ns: Arc::new(AtomicI64::new(0)),
             clock_offset_known: false,
             resyncs: 0,
+            resync_failed: false,
         };
         self.connections.insert(source.clone(), connection);
         self.reconnect(&source)
@@ -402,7 +443,7 @@ impl ConnectionService for ConnectionServiceImpl {
     fn reconnect(&mut self, source: &SourceId) -> Result<(), ConnectionError> {
         let Self { deps, ctx, connections, streams } = self;
         let c = connections.get_mut(source).ok_or_else(|| ConnectionError::UnknownSource(source.clone()))?;
-        c.attempts = 0;
+        (c.attempts, c.resync_failed) = (0, false);
         Machine { deps, ctx: ctx.as_ref(), streams }.attempt(c);
         Ok(())
     }
@@ -452,6 +493,8 @@ impl ConnectionService for ConnectionServiceImpl {
             topic: request.topic,
             gate: Arc::new(Gate::new(sender)),
             error: None,
+            transient: false,
+            failures: 0,
         });
         let Self { deps, ctx, connections, streams } = self;
         let c = &connections[&request.source];
@@ -504,6 +547,9 @@ impl ConnectionService for ConnectionServiceImpl {
                 match result {
                     Ok(delta) => {
                         c.resyncs = 0;
+                        if c.resync_failed {
+                            (c.resync_failed, c.attempts) = (false, 0);
+                        }
                         if let Some(graph) = c.graph.as_mut() {
                             graph::apply(graph, delta);
                         }
@@ -541,6 +587,11 @@ impl ConnectionService for ConnectionServiceImpl {
             Msg::StreamEnded { stamp, stream, error, .. } => {
                 if c.streams_stamp == Some(stamp) && c.state.has_session() {
                     machine.stream_ended(c, stream, error);
+                }
+            }
+            Msg::StreamRetry { stamp, stream, .. } => {
+                if c.streams_stamp == Some(stamp) && c.state.has_session() {
+                    machine.stream_retry(c, stream);
                 }
             }
         }

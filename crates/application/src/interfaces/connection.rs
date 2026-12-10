@@ -239,14 +239,50 @@ impl From<Msg> for ConnectionMsg {
 
 #[derive(Debug)]
 pub(crate) enum Msg {
-    Hello { source: SourceId, stamp: Stamp, result: Result<Welcome, LinkError> },
-    Graph { source: SourceId, stamp: Stamp, result: Result<GraphSnapshot, LinkError> },
-    Delta { source: SourceId, stamp: Stamp, result: Result<GraphDelta, LinkError> },
-    WatchEnded { source: SourceId, stamp: Stamp },
-    Heartbeat { source: SourceId, stamp: Stamp, result: Result<HeartbeatSample, LinkError> },
-    HeartbeatDue { source: SourceId, generation: u64 },
-    Retry { source: SourceId, generation: u64 },
-    StreamEnded { source: SourceId, stamp: Stamp, stream: StreamId, error: LinkError },
+    Hello {
+        source: SourceId,
+        stamp: Stamp,
+        result: Result<Welcome, LinkError>,
+    },
+    Graph {
+        source: SourceId,
+        stamp: Stamp,
+        result: Result<GraphSnapshot, LinkError>,
+    },
+    Delta {
+        source: SourceId,
+        stamp: Stamp,
+        result: Result<GraphDelta, LinkError>,
+    },
+    WatchEnded {
+        source: SourceId,
+        stamp: Stamp,
+    },
+    Heartbeat {
+        source: SourceId,
+        stamp: Stamp,
+        result: Result<HeartbeatSample, LinkError>,
+    },
+    HeartbeatDue {
+        source: SourceId,
+        generation: u64,
+    },
+    Retry {
+        source: SourceId,
+        generation: u64,
+    },
+    StreamEnded {
+        source: SourceId,
+        stamp: Stamp,
+        stream: StreamId,
+        error: LinkError,
+    },
+    /// A stream that failed for a passing reason is due to be opened again.
+    StreamRetry {
+        source: SourceId,
+        stamp: Stamp,
+        stream: StreamId,
+    },
 }
 
 impl Msg {
@@ -259,7 +295,8 @@ impl Msg {
             | Msg::Heartbeat { source, .. }
             | Msg::HeartbeatDue { source, .. }
             | Msg::Retry { source, .. }
-            | Msg::StreamEnded { source, .. } => source,
+            | Msg::StreamEnded { source, .. }
+            | Msg::StreamRetry { source, .. } => source,
         }
     }
 }

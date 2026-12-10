@@ -278,7 +278,19 @@ grpc::Status AgentService::hello(
       " is not compatible with " + agent_version);
   }
 
-  const auto session_id = sessions_.open(request.client_id(), request.previous_session_id());
+  std::optional<std::string> session_id;
+  bool replaced = false;
+  try {
+    session_id = sessions_.open(request.client_id(), request.previous_session_id(), &replaced);
+  } catch (const std::exception & e) {
+    RCLCPP_ERROR(logger_, "[%s] cannot open a session: %s", correlation_id.c_str(), e.what());
+    return error_status(
+      grpc::StatusCode::INTERNAL, v1::ERROR_CODE_INTERNAL, "cannot open a session");
+  }
+  if (replaced) {
+    // Its streams end now, not at the next expiry check.
+    close_session(request.previous_session_id());
+  }
   if (!session_id) {
     RCLCPP_WARN(
       logger_, "[%s] rejected client `%s`: %u sessions are open", correlation_id.c_str(),

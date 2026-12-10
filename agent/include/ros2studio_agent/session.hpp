@@ -33,8 +33,11 @@ public:
   /// Opens a session and returns its id; nullopt when `max_sessions` are open. The id is
   /// 128 bits from the kernel's CSPRNG. `previous` (a client that reconnects names the
   /// session it had) ends that session first if it belongs to the same `client_id`, so that
-  /// retried Hellos do not hold slots until they expire.
-  std::optional<std::string> open(const std::string & client_id, const std::string & previous = {});
+  /// retried Hellos do not hold slots until they expire; `replaced` tells whether it did (the
+  /// session is also reported by expire()). Throws std::runtime_error, changing nothing,
+  /// when the random source fails.
+  std::optional<std::string> open(
+    const std::string & client_id, const std::string & previous = {}, bool * replaced = nullptr);
   /// Marks a session alive; false when it is unknown or has expired.
   bool touch(const std::string & session_id);
   /// Removes the expired sessions and returns the ids of all sessions that ended since the
