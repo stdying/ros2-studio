@@ -330,12 +330,14 @@ fn native(deps: bool, grpc_key: &str, then: &Then) -> Result<(), Error> {
 fn dockerfile(distro: &str) -> Result<String, Error> {
     let mut copies = String::new();
     for (path, name) in PACKAGES {
-        // The build context is agent/: every package must be inside it.
-        let source = std::path::Path::new(path)
+        // The build context is agent/: every package must be inside it. Dockerfile paths use
+        // `/` on every host (Path would write `\` on Windows).
+        let rest = path
             .strip_prefix("agent")
-            .map_err(|_| Error::BuildEnv("a colcon package of xtask/src/agent.rs PACKAGES is outside agent/"))?
-            .join("package.xml");
-        copies.push_str(&format!("COPY {} /tmp/src/{name}/package.xml\n", source.display()));
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+            .ok_or(Error::BuildEnv("a colcon package of xtask/src/agent.rs PACKAGES is outside agent/"))?;
+        let source = format!("{}/package.xml", rest.trim_start_matches('/'));
+        copies.push_str(&format!("COPY {} /tmp/src/{name}/package.xml\n", source.trim_start_matches('/')));
     }
     Ok(format!(
         "FROM ros:{distro}-ros-base\n\
