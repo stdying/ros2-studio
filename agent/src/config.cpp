@@ -2,12 +2,14 @@
 
 #include <arpa/inet.h>
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
 #include <vector>
 
 #include "rcl_interfaces/msg/parameter_descriptor.hpp"
+#include "ros2studio_agent/send_queue.hpp"
 
 namespace ros2studio_agent
 {
@@ -73,8 +75,27 @@ std::vector<std::string> validate(const AgentConfig & config)
   if (config.send_queue_messages == 0 || config.send_queue_bytes == 0) {
     problems.push_back("send_queue_messages and send_queue_bytes must be positive");
   }
-  if (config.max_rate_hz < 0.0 || config.max_publish_rate_hz < 0.0) {
-    problems.push_back("max_rate_hz and max_publish_rate_hz must not be negative");
+  // Every forwarded message has a bound, which clients size their gRPC receive limit by,
+  // and a message of that size must fit into the queue with its metadata.
+  constexpr uint64_t overhead = SendQueue::kOverheadBytes;
+  if (config.max_message_bytes == 0) {
+    problems.push_back("max_message_bytes must be positive");
+  } else if (config.send_queue_bytes < overhead ||
+    config.send_queue_bytes - overhead < config.max_message_bytes)
+  {
+    problems.push_back(
+      "send_queue_bytes must be at least max_message_bytes + " + std::to_string(overhead));
+  }
+  if (!std::isfinite(config.max_rate_hz) || !std::isfinite(config.max_publish_rate_hz) ||
+    config.max_rate_hz < 0.0 || config.max_publish_rate_hz < 0.0)
+  {
+    problems.push_back("max_rate_hz and max_publish_rate_hz must be finite and not negative");
+  } else if ((config.max_rate_hz > 0.0 && config.max_rate_hz < kMinRateHz) ||
+    (config.max_publish_rate_hz > 0.0 && config.max_publish_rate_hz < kMinRateHz))
+  {
+    problems.push_back(
+      "max_rate_hz and max_publish_rate_hz must be 0 (not limited) or at least " +
+      std::to_string(kMinRateHz));
   }
   if (config.max_receive_message_bytes < 4096) {
     problems.push_back("max_receive_message_bytes must be at least 4096");
@@ -109,7 +130,7 @@ AgentConfig declare_config(rclcpp::Node & node)
       "Subscriptions per session; 0: not limited"));
   c.max_message_bytes = static_cast<uint64_t>(declare_int(
       node, "max_message_bytes", static_cast<int64_t>(c.max_message_bytes), 0, i64,
-      "Larger messages are forwarded as metadata only; 0: not limited"));
+      "Larger messages are forwarded as metadata only (at least 1)"));
   c.max_rate_hz = node.declare_parameter<double>(
     "max_rate_hz", c.max_rate_hz, read_only("Upper bound of a subscription's rate; 0: none"));
   c.max_publish_rate_hz = node.declare_parameter<double>(

@@ -45,6 +45,7 @@ message Permissions {
 // Agent-side limits the client should respect (§14.1-5); 0 means "not limited".
 message AgentLimits {
   uint32 max_subscriptions = 1;
+  // Never 0 from the ros2studio Agent: every forwarded message has a bound.
   uint64 max_message_bytes = 2;
   double max_rate_hz = 3;
   double max_publish_rate_hz = 4;

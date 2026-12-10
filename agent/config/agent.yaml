@@ -11,8 +11,8 @@ ros2studio_agent:
     max_sessions: 8
     # Limits per session; 0 means "not limited".
     max_subscriptions: 64
-    max_message_bytes: 8388608        # larger messages: metadata only
-    max_rate_hz: 0.0
+    max_message_bytes: 8388608        # larger messages: metadata only; at least 1
+    max_rate_hz: 0.0                  # 0: not limited; otherwise at least 0.001
     max_publish_rate_hz: 10.0
     # Bounded send queue of each client (DropOldest when full).
     send_queue_messages: 1024

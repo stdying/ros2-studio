@@ -13,6 +13,8 @@
 #include "ros2studio_agent/graph.hpp"
 #include "ros2studio_agent/graph_monitor.hpp"
 #include "ros2studio_agent/session.hpp"
+#include "ros2studio_agent/topic_hub.hpp"
+#include "ros2studio_agent/type_definitions.hpp"
 
 namespace ros2studio_agent
 {
@@ -36,6 +38,8 @@ public:
   /// The port actually bound (differs from the configured one when that is 0).
   int port() const {return port_;}
   const GraphStore & graph() const {return *graph_;}
+  /// The shared ROS subscriptions of all clients.
+  const TopicHub & topics() const {return *topics_;}
   /// Stops accepting calls and waits briefly for running ones. Idempotent.
   void shutdown();
 
@@ -44,6 +48,8 @@ private:
   AgentConfig config_;
   std::unique_ptr<SessionRegistry> sessions_;
   std::unique_ptr<GraphStore> graph_;
+  std::unique_ptr<TopicHub> topics_;
+  std::unique_ptr<TypeDefinitions> types_;
   std::unique_ptr<AgentService> service_;
   std::unique_ptr<grpc::Server> server_;
   std::unique_ptr<GraphMonitor> graph_monitor_;

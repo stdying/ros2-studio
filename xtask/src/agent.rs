@@ -44,6 +44,10 @@ const CROSS_GRPC_OPTIONS: &[&str] = &["-DgRPC_BUILD_CODEGEN=OFF", "-Dprotobuf_BU
 /// arm64 packages unpacked into the sysroot on top of ros-base (headers and libraries).
 const SYSROOT_PACKAGES: &[&str] = &["libssl-dev", "libssl3t64", "zlib1g-dev", "zlib1g"];
 
+/// The colcon packages: the Agent and the message types only its tests use. rosdep and colcon
+/// do not look for packages inside a package, so each is named.
+const PACKAGES: &[(&str, &str)] = &[("agent", "ros2studio_agent"), ("agent/test_msgs", "ros2studio_agent_test_msgs")];
+
 const DEFAULT_DISTRO: &str = "jazzy";
 const REPO: &str = "/work/ros2-studio";
 /// ament skips cppcheck 2.13 (Jazzy) for its speed on large code bases; the Agent is small.
@@ -181,8 +185,10 @@ fn grpc_lines(prefix: &str, base: &str, extra_options: &str, jobs: usize) -> Vec
 }
 
 fn colcon(base: &str, verb: &str) -> String {
+    let paths: Vec<&str> = PACKAGES.iter().map(|(path, _)| *path).collect();
     format!(
-        "colcon --log-base {base}/log {verb} --base-paths agent --build-base {base}/build --install-base {base}/install --event-handlers console_cohesion+"
+        "colcon --log-base {base}/log {verb} --base-paths {} --build-base {base}/build --install-base {base}/install --event-handlers console_cohesion+",
+        paths.join(" ")
     )
 }
 
@@ -224,6 +230,8 @@ fn cross_script(repo: &str, distro: &str, host_key: &str, target_key: &str, jobs
     ));
     // ctest cannot start arm64 executables; run the gtest binaries under qemu directly.
     // qemu resolves absolute paths (/opt/ros/..., the dynamic loader) in the sysroot first.
+    // The install space provides the test message package (ament index, libraries).
+    lines.push(format!("source {base}/install/local_setup.bash"));
     lines.push("status=0".to_string());
     lines.push(format!("for t in {base}/build/ros2studio_agent/test_*; do"));
     lines.push("  [ -x \"$t\" ] && [ -f \"$t\" ] || continue".to_string());
@@ -245,15 +253,10 @@ fn native(deps: bool, grpc_key: &str) -> Result<(), Error> {
         .ok_or(Error::BuildEnv("ROS_DISTRO is not set: source /opt/ros/<distro>/setup.bash, or use --container"))?;
     let root = root();
     if deps {
-        sh(Command::new("rosdep").current_dir(&root).args([
-            "install",
-            "--from-paths",
-            "agent",
-            "--ignore-src",
-            "-y",
-            "--rosdistro",
-            &distro,
-        ]))?;
+        let mut rosdep = Command::new("rosdep");
+        rosdep.current_dir(&root).args(["install", "--from-paths"]);
+        rosdep.args(PACKAGES.iter().map(|(path, _)| *path));
+        sh(rosdep.args(["--ignore-src", "-y", "--rosdistro", &distro]))?;
     }
     let repo = root.display().to_string();
     if repo.contains(|c: char| c.is_whitespace() || "'\"$`\\".contains(c)) {
@@ -263,28 +266,40 @@ fn native(deps: bool, grpc_key: &str) -> Result<(), Error> {
     sh(Command::new("bash").args(["-c", &script]).current_dir(&root).env(CPPCHECK_ENV.0, CPPCHECK_ENV.1))
 }
 
-/// Dockerfile of the build image: the official ROS image plus the Agent's dependencies.
-/// The official image ships a rosdep cache, used when `rosdep update` cannot reach GitHub.
+/// Dockerfile of the build image: the official ROS image plus the dependencies of the
+/// packages. Its context is `agent/`. The official image ships a rosdep cache, used when
+/// `rosdep update` cannot reach GitHub.
 fn dockerfile(distro: &str) -> String {
+    let copies: String = PACKAGES
+        .iter()
+        .map(|(path, name)| {
+            let source = path.strip_prefix("agent").unwrap_or(path).trim_start_matches('/');
+            let source = if source.is_empty() { "package.xml".to_string() } else { format!("{source}/package.xml") };
+            format!("COPY {source} /tmp/src/{name}/package.xml\n")
+        })
+        .collect();
     format!(
         "FROM ros:{distro}-ros-base\n\
-         COPY package.xml /tmp/ros2studio_agent/package.xml\n\
+         {copies}\
          RUN apt-get update \\\n \
          && (rosdep update --rosdistro {distro} || rosdep update --rosdistro {distro} \\\n \
          || echo 'rosdep update failed: using the rosdep cache of the image') \\\n \
-         && rosdep install --from-paths /tmp/ros2studio_agent --ignore-src -y --rosdistro {distro} \\\n \
-         && rm -rf /var/lib/apt/lists/* /tmp/ros2studio_agent\n"
+         && rosdep install --from-paths /tmp/src --ignore-src -y --rosdistro {distro} \\\n \
+         && rm -rf /var/lib/apt/lists/* /tmp/src\n"
     )
 }
 
-fn image_tag(distro: &str, dockerfile: &str, package_xml: &str) -> String {
-    format!("ros2studio-agent:{distro}-{}", &fnv1a64(format!("{dockerfile}\n{package_xml}").as_bytes())[..12])
+fn image_tag(distro: &str, dockerfile: &str, package_xmls: &str) -> String {
+    format!("ros2studio-agent:{distro}-{}", &fnv1a64(format!("{dockerfile}\n{package_xmls}").as_bytes())[..12])
 }
 
 fn image(distro: &str) -> Result<String, Error> {
     let agent_dir = root().join("agent");
-    let package_xml = agent_dir.join("package.xml");
-    let text = io(&package_xml, fs::read_to_string(&package_xml))?;
+    let mut text = String::new();
+    for (path, _) in PACKAGES {
+        let package_xml = root().join(path).join("package.xml");
+        text.push_str(&io(&package_xml, fs::read_to_string(&package_xml))?);
+    }
     let dockerfile = dockerfile(distro);
     let tag = image_tag(distro, &dockerfile, &text);
     let exists = Command::new("docker").args(["image", "inspect", &tag]).output().is_ok_and(|o| o.status.success());
@@ -455,7 +470,7 @@ mod tests {
             "cmake -S third_party/grpc -B target/agent/jazzy/grpc-build -DCMAKE_INSTALL_PREFIX=/repo/target/agent/jazzy/grpc-abc"
         ));
         assert!(text.contains("--parallel 8"));
-        assert!(text.contains("colcon --log-base target/agent/jazzy/log build --base-paths agent"));
+        assert!(text.contains("colcon --log-base target/agent/jazzy/log build --base-paths agent agent/test_msgs --build-base"));
         assert!(text.contains("-DROS2STUDIO_GRPC_PREFIX=/repo/target/agent/jazzy/grpc-abc"));
         assert!(text.contains("--return-code-on-test-failure"));
         assert!(text.contains("colcon test-result --test-result-base target/agent/jazzy/build"));
@@ -477,6 +492,7 @@ mod tests {
         assert!(text.contains("-DCMAKE_INSTALL_PREFIX=/repo/target/agent/jazzy-arm64-cross/grpc-arm"));
         assert!(text.contains("-DCMAKE_TOOLCHAIN_FILE=/repo/agent/cmake/aarch64-linux-gnu.cmake -DgRPC_BUILD_CODEGEN=OFF"));
         assert!(text.contains("-DROS2STUDIO_GRPC_HOST_PREFIX=/repo/target/agent/jazzy-container/grpc-host"));
+        assert!(text.contains("source target/agent/jazzy-arm64-cross/install/local_setup.bash\nstatus=0"));
         assert!(text.contains("qemu-aarch64 -L \"$ROS2STUDIO_SYSROOT\" \"$t\" --gtest_filter='-*WithPeers.*'"));
         assert!(text.ends_with("exit $status\n"));
     }
@@ -492,7 +508,12 @@ mod tests {
     #[test]
     fn image_tag_follows_package_xml() {
         let d = dockerfile("jazzy");
-        assert!(d.starts_with("FROM ros:jazzy-ros-base\n"));
+        assert!(d.starts_with(
+            "FROM ros:jazzy-ros-base\n\
+             COPY package.xml /tmp/src/ros2studio_agent/package.xml\n\
+             COPY test_msgs/package.xml /tmp/src/ros2studio_agent_test_msgs/package.xml\n"
+        ));
+        assert!(d.contains("rosdep install --from-paths /tmp/src --ignore-src"));
         let tag = image_tag("jazzy", &d, "<package/>");
         assert!(tag.starts_with("ros2studio-agent:jazzy-"));
         assert_ne!(tag, image_tag("jazzy", &d, "<package></package>"));

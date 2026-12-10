@@ -6,6 +6,9 @@
 #include <grpcpp/grpcpp.h>
 
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -14,13 +17,18 @@
 #include "ros2studio/agent/v1/agent.grpc.pb.h"
 #include "ros2studio_agent/config.hpp"
 #include "ros2studio_agent/graph.hpp"
+#include "ros2studio_agent/send_queue.hpp"
 #include "ros2studio_agent/session.hpp"
 #include "ros2studio_agent/streams.hpp"
+#include "ros2studio_agent/topic_hub.hpp"
+#include "ros2studio_agent/type_definitions.hpp"
 
 namespace ros2studio_agent
 {
 
 namespace v1 = ::ros2studio::agent::v1;
+
+class SubscribeStream;
 
 /// The protocol version this Agent speaks; a client with another major is rejected.
 constexpr uint32_t kProtocolMajor = 1;
@@ -50,7 +58,8 @@ class AgentService final : public v1::Agent::CallbackService
 public:
   AgentService(
     const AgentConfig & config, AgentInfo info, SessionRegistry & sessions,
-    const GraphStore & graph, rclcpp::Clock::SharedPtr ros_clock, rclcpp::Logger logger);
+    const GraphStore & graph, TopicHub & topics, TypeDefinitions & types,
+    rclcpp::Clock::SharedPtr ros_clock, rclcpp::Logger logger);
 
   /// The graph changed: running WatchGraph calls send what is new.
   void graph_changed();
@@ -70,6 +79,11 @@ public:
     v1::Graph * reply) override;
   grpc::ServerWriteReactor<v1::GraphDelta> * WatchGraph(
     grpc::CallbackServerContext * context, const v1::WatchGraphRequest * request) override;
+  grpc::ServerWriteReactor<v1::SubscribeEvent> * Subscribe(
+    grpc::CallbackServerContext * context, const v1::SubscribeRequest * request) override;
+  grpc::ServerUnaryReactor * GetTypeDefinition(
+    grpc::CallbackServerContext * context, const v1::GetTypeDefinitionRequest * request,
+    v1::TypeDefinition * reply) override;
 
 private:
   grpc::Status hello(
@@ -77,12 +91,24 @@ private:
     v1::Welcome & reply);
   /// OK when `header` names a live session (and keeps it alive), else UNAVAILABLE.
   grpc::Status check_session(const v1::RequestHeader & header);
+  /// Ends the just registered stream behind `link` when its session ended meanwhile (the
+  /// session's streams were closed before this one was registered).
+  void end_if_session_gone(const std::string & session_id, StreamLink & link);
+  /// The send queue shared by the Subscribe calls of a session.
+  std::shared_ptr<SendQueue> session_queue(const std::string & session_id);
+  /// Validates the request and starts the stream, or returns why not.
+  grpc::Status subscribe(const v1::SubscribeRequest & request, SubscribeStream *& stream);
 
   const AgentConfig config_;
   const AgentInfo info_;
   SessionRegistry & sessions_;
   const GraphStore & graph_;
+  TopicHub & topics_;
+  TypeDefinitions & types_;
   StreamRegistry graph_watches_;
+  StreamRegistry subscriptions_;
+  std::mutex queues_mutex_;
+  std::map<std::string, std::weak_ptr<SendQueue>> queues_;
   rclcpp::Clock::SharedPtr ros_clock_;
   rclcpp::Logger logger_;
 };

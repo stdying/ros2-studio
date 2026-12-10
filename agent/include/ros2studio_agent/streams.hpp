@@ -42,7 +42,11 @@ struct StreamLink
 class StreamRegistry
 {
 public:
-  uint64_t add(const std::string & session_id, std::shared_ptr<StreamLink> link);
+  /// Registers a stream; returns its id (never 0), or 0 when the session already has
+  /// `max_per_session` streams here (0: no limit).
+  uint64_t add(
+    const std::string & session_id, std::shared_ptr<StreamLink> link,
+    std::size_t max_per_session = 0);
   void remove(uint64_t id);
 
   void wake_all();

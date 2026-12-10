@@ -59,8 +59,11 @@ Agent::Agent(const rclcpp::NodeOptions & options)
   // Grows with the tasks that implement them (P2-02 graph, P2-03 subscribe, ...).
   info.capabilities = {"graph", "subscribe"};
   graph_ = std::make_unique<GraphStore>(config_.graph_history, first_graph_cursor());
+  topics_ = std::make_unique<TopicHub>(node_);
+  types_ = std::make_unique<TypeDefinitions>();
   service_ = std::make_unique<AgentService>(
-    config_, info, *sessions_, *graph_, node_->get_clock(), node_->get_logger());
+    config_, info, *sessions_, *graph_, *topics_, *types_, node_->get_clock(),
+    node_->get_logger());
   graph_->set_listener([this]() {service_->graph_changed();});
 
   const std::string endpoint = listen_endpoint(config_.listen_address, config_.port);

@@ -1,11 +1,13 @@
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "rclcpp/rclcpp.hpp"
 #include "ros2studio_agent/config.hpp"
+#include "ros2studio_agent/send_queue.hpp"
 
 using ros2studio_agent::AgentConfig;
 using ros2studio_agent::ConfigError;
@@ -49,6 +51,35 @@ TEST(Config, RejectsUnusableLimits)
   c.graph_history = 0;
   c.graph_poll_interval_ms = 50;
   EXPECT_EQ(ros2studio_agent::validate(c).size(), 7u);
+}
+
+TEST(Config, SendQueueHoldsTheLargestMessage)
+{
+  AgentConfig c;
+  c.max_message_bytes = 1000;
+  c.send_queue_bytes = 1000 + ros2studio_agent::SendQueue::kOverheadBytes - 1;
+  EXPECT_EQ(ros2studio_agent::validate(c).size(), 1u);
+  c.send_queue_bytes = 1000 + ros2studio_agent::SendQueue::kOverheadBytes;
+  EXPECT_TRUE(ros2studio_agent::validate(c).empty());
+  // Every message has a bound: clients size their receive limit by it.
+  c.max_message_bytes = 0;
+  EXPECT_EQ(ros2studio_agent::validate(c).size(), 1u);
+}
+
+TEST(Config, RateLimitsAreZeroOrUsable)
+{
+  AgentConfig c;
+  c.max_rate_hz = std::numeric_limits<double>::infinity();
+  EXPECT_EQ(ros2studio_agent::validate(c).size(), 1u);
+  // Tiny rates would overflow the rate limiter's time arithmetic.
+  c.max_rate_hz = 1e-12;
+  EXPECT_EQ(ros2studio_agent::validate(c).size(), 1u);
+  c.max_rate_hz = 0.0;
+  c.max_publish_rate_hz = ros2studio_agent::kMinRateHz / 2;
+  EXPECT_EQ(ros2studio_agent::validate(c).size(), 1u);
+  c.max_rate_hz = ros2studio_agent::kMinRateHz;
+  c.max_publish_rate_hz = 0.0;
+  EXPECT_TRUE(ros2studio_agent::validate(c).empty());
 }
 
 TEST(Config, FormatsEndpoints)

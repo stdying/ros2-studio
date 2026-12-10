@@ -1,12 +1,16 @@
 #include "ros2studio_agent/agent_service.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 
 #include "rclcpp/logging.hpp"
+#include "ros2studio_agent/subscribe_stream.hpp"
 
 namespace ros2studio_agent
 {
@@ -54,9 +58,10 @@ class GraphWatch final : public grpc::ServerWriteReactor<v1::GraphDelta>, public
 {
 public:
   GraphWatch(
-    const GraphStore & graph, StreamRegistry & registry, const std::string & session_id,
-    uint64_t cursor, rclcpp::Logger logger, std::string correlation_id)
-  : graph_(graph), registry_(registry), link_(std::make_shared<StreamLink>()), cursor_(cursor),
+    const GraphStore & graph, StreamRegistry & registry, std::shared_ptr<StreamLink> link,
+    const std::string & session_id, uint64_t cursor, rclcpp::Logger logger,
+    std::string correlation_id)
+  : graph_(graph), registry_(registry), link_(std::move(link)), cursor_(cursor),
     logger_(std::move(logger)), correlation_id_(std::move(correlation_id))
   {
     std::lock_guard<std::mutex> lock(link_->mutex);
@@ -155,6 +160,16 @@ private:
   const std::string correlation_id_;
 };
 
+/// A client's limit within the Agent's; 0 means "not limited" for both.
+template<typename T>
+T within(T requested, T agent_limit)
+{
+  if (agent_limit == 0) {
+    return requested;
+  }
+  return requested == 0 ? agent_limit : std::min(requested, agent_limit);
+}
+
 }  // namespace
 
 grpc::Status error_status(
@@ -168,9 +183,10 @@ grpc::Status error_status(
 
 AgentService::AgentService(
   const AgentConfig & config, AgentInfo info, SessionRegistry & sessions,
-  const GraphStore & graph, rclcpp::Clock::SharedPtr ros_clock, rclcpp::Logger logger)
-: config_(config), info_(std::move(info)), sessions_(sessions), graph_(graph),
-  ros_clock_(std::move(ros_clock)), logger_(std::move(logger))
+  const GraphStore & graph, TopicHub & topics, TypeDefinitions & types,
+  rclcpp::Clock::SharedPtr ros_clock, rclcpp::Logger logger)
+: config_(config), info_(std::move(info)), sessions_(sessions), graph_(graph), topics_(topics),
+  types_(types), ros_clock_(std::move(ros_clock)), logger_(std::move(logger))
 {
 }
 
@@ -182,13 +198,28 @@ void AgentService::graph_changed()
 void AgentService::close_session(const std::string & session_id)
 {
   graph_watches_.close_session(session_id, unknown_session());
+  subscriptions_.close_session(session_id, unknown_session());
 }
 
 void AgentService::close_streams()
 {
-  graph_watches_.close_all(
-    error_status(
-      grpc::StatusCode::UNAVAILABLE, v1::ERROR_CODE_UNAVAILABLE, "the Agent is shutting down"));
+  const auto status = error_status(
+    grpc::StatusCode::UNAVAILABLE, v1::ERROR_CODE_UNAVAILABLE, "the Agent is shutting down");
+  graph_watches_.close_all(status);
+  subscriptions_.close_all(status);
+}
+
+void AgentService::end_if_session_gone(const std::string & session_id, StreamLink & link)
+{
+  // The stream is registered by now. A session that ended after this check is closed by
+  // close_session(), which finds the stream; one that ended before it is caught here.
+  if (sessions_.touch(session_id)) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(link.mutex);
+  if (link.stream != nullptr) {
+    link.stream->close_locked(unknown_session());
+  }
 }
 
 grpc::Status AgentService::check_session(const v1::RequestHeader & header)
@@ -311,9 +342,129 @@ grpc::ServerWriteReactor<v1::GraphDelta> * AgentService::WatchGraph(
     logger_, "[%s] watching the graph from cursor %llu",
     request->header().correlation_id().c_str(),
     static_cast<unsigned long long>(request->cursor()));
-  return new GraphWatch(
-    graph_, graph_watches_, request->header().session_id(), request->cursor(), logger_,
+  auto link = std::make_shared<StreamLink>();
+  auto * watch = new GraphWatch(
+    graph_, graph_watches_, link, request->header().session_id(), request->cursor(), logger_,
     request->header().correlation_id());
+  end_if_session_gone(request->header().session_id(), *link);
+  return watch;
+}
+
+std::shared_ptr<SendQueue> AgentService::session_queue(const std::string & session_id)
+{
+  std::lock_guard<std::mutex> lock(queues_mutex_);
+  for (auto it = queues_.begin(); it != queues_.end(); ) {
+    it = it->second.expired() ? queues_.erase(it) : std::next(it);
+  }
+  auto queue = queues_[session_id].lock();
+  if (!queue) {
+    queue = std::make_shared<SendQueue>(config_.send_queue_messages, config_.send_queue_bytes);
+    queues_[session_id] = queue;
+  }
+  return queue;
+}
+
+grpc::Status AgentService::subscribe(
+  const v1::SubscribeRequest & request, SubscribeStream *& stream)
+{
+  const auto & header = request.header();
+  auto status = check_session(header);
+  if (!status.ok()) {
+    return status;
+  }
+  if (!request.transform().name().empty()) {
+    return error_status(
+      grpc::StatusCode::UNIMPLEMENTED, v1::ERROR_CODE_UNIMPLEMENTED,
+      "transform `" + request.transform().name() + "` is not available");
+  }
+  if (!std::isfinite(request.max_rate_hz()) || request.max_rate_hz() < 0.0 ||
+    (request.max_rate_hz() > 0.0 && request.max_rate_hz() < kMinRateHz))
+  {
+    return error_status(
+      grpc::StatusCode::INVALID_ARGUMENT, v1::ERROR_CODE_INVALID_ARGUMENT,
+      "max_rate_hz must be 0 (the Agent's limit) or a finite number of at least " +
+      std::to_string(kMinRateHz));
+  }
+  ChannelLimits limits;
+  limits.max_rate_hz = within(request.max_rate_hz(), config_.max_rate_hz);
+  limits.max_message_bytes = within(request.max_message_bytes(), config_.max_message_bytes);
+
+  SubscribeParts parts;
+  parts.registry = &subscriptions_;
+  parts.link = std::make_shared<StreamLink>();
+  parts.id = subscriptions_.add(header.session_id(), parts.link, config_.max_subscriptions);
+  if (parts.id == 0) {
+    return error_status(
+      grpc::StatusCode::RESOURCE_EXHAUSTED, v1::ERROR_CODE_RESOURCE_EXHAUSTED,
+      "too many subscriptions (max_subscriptions = " +
+      std::to_string(config_.max_subscriptions) + ")");
+  }
+  parts.queue = session_queue(header.session_id());
+  parts.channel = parts.queue->open(limits);
+  TopicHub::Joined joined;
+  status = topics_.join(
+    request.topic(), request.type(), request.has_qos() ? &request.qos() : nullptr,
+    queue_sink(parts.queue, parts.channel, parts.link), joined);
+  if (!status.ok()) {
+    parts.queue->close(parts.channel);
+    subscriptions_.remove(parts.id);
+    return status;
+  }
+  parts.membership = std::move(joined.membership);
+  parts.subscribed.set_subscription_id(parts.id);
+  parts.subscribed.set_type(joined.type);
+  *parts.subscribed.mutable_qos() = joined.qos;
+  const auto definition = types_.get(joined.type);
+  if (definition) {
+    *parts.subscribed.mutable_definition() = *definition;
+  }
+  parts.topic = request.topic();
+  parts.correlation_id = header.correlation_id();
+  RCLCPP_INFO(
+    logger_, "[%s] subscription %llu: %s (%s)%s", header.correlation_id().c_str(),
+    static_cast<unsigned long long>(parts.id), request.topic().c_str(), joined.type.c_str(),
+    definition ? "" : ", no type definition installed");
+  const auto link = parts.link;
+  stream = new SubscribeStream(std::move(parts), logger_);
+  end_if_session_gone(header.session_id(), *link);
+  return grpc::Status::OK;
+}
+
+grpc::ServerWriteReactor<v1::SubscribeEvent> * AgentService::Subscribe(
+  grpc::CallbackServerContext * /*context*/, const v1::SubscribeRequest * request)
+{
+  SubscribeStream * stream = nullptr;
+  const auto status = subscribe(*request, stream);
+  if (!status.ok()) {
+    RCLCPP_INFO(
+      logger_, "[%s] subscribe to %s refused: %s", request->header().correlation_id().c_str(),
+      request->topic().c_str(), status.error_message().c_str());
+    return new FailedWriter<v1::SubscribeEvent>(status);
+  }
+  return stream;
+}
+
+grpc::ServerUnaryReactor * AgentService::GetTypeDefinition(
+  grpc::CallbackServerContext * context, const v1::GetTypeDefinitionRequest * request,
+  v1::TypeDefinition * reply)
+{
+  auto * reactor = context->DefaultReactor();
+  auto status = check_session(request->header());
+  if (status.ok()) {
+    if (!parse_interface_name(request->type())) {
+      status = error_status(
+        grpc::StatusCode::INVALID_ARGUMENT, v1::ERROR_CODE_INVALID_ARGUMENT,
+        "`" + request->type() + "` is not a type name (package/msg/Name)");
+    } else if (auto definition = types_.get(request->type())) {
+      *reply = std::move(*definition);
+    } else {
+      status = error_status(
+        grpc::StatusCode::NOT_FOUND, v1::ERROR_CODE_NOT_FOUND,
+        "no definition of `" + request->type() + "` is installed on the Agent");
+    }
+  }
+  reactor->Finish(status);
+  return reactor;
 }
 
 }  // namespace ros2studio_agent

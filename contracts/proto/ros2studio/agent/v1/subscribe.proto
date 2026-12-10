@@ -13,33 +13,54 @@ message TransformSpec {
   map<string, string> options = 2;
 }
 
+// Clients asking for the same topic, type and `qos` share one ROS subscription; it ends with
+// the last of them. Not shared when the QoS used is TRANSIENT_LOCAL: each such client gets its
+// own subscription and with it the publishers' history (latched data such as /tf_static). Failures: bad topic name, type name or QoS -> INVALID_ARGUMENT; no type
+// given and none known for the topic, or the type is not installed on the Agent (its type
+// support cannot be loaded) -> NOT_FOUND; no type given and the topic has several ->
+// FAILED_PRECONDITION; `max_subscriptions` of the session reached -> RESOURCE_EXHAUSTED;
+// a transform -> UNIMPLEMENTED (none is offered yet).
 message SubscribeRequest {
   RequestHeader header = 1;
+  // Absolute topic name. The topic need not exist yet when `type` is given.
   string topic = 2;
   // Message type, e.g. "sensor_msgs/msg/Image"; empty when the topic has one type.
   string type = 3;
-  // Unset: the Agent chooses a profile compatible with the publishers.
+  // Unset: the Agent chooses a profile compatible with the current publishers, as rosbag2
+  // does (RELIABLE if all are, else BEST_EFFORT; TRANSIENT_LOCAL if all are, else VOLATILE;
+  // KEEP_LAST with the publishers' depth, at least 10); without publishers BEST_EFFORT and
+  // VOLATILE, which match any publisher. Set fields replace the chosen ones. KEEP_ALL and
+  // depths above 1000 are refused. `Subscribed.qos` reports the profile actually used.
   Qos qos = 4;
-  // Upper bound of messages per second sent to this client; 0: the Agent's limit.
+  // Upper bound of messages per second sent to this client, within the Agent's limit; 0: the
+  // Agent's limit (which may be none). Otherwise at least 0.001 (INVALID_ARGUMENT). A source at
+  // the limit passes despite jitter; a faster one is thinned to it after a burst of two.
   double max_rate_hz = 5;
-  // Larger messages are sent as metadata only (`RawMessage.omitted`); 0: the Agent's limit.
+  // Larger messages are sent as metadata only (`RawMessage.omitted`), within the Agent's
+  // limit, which always exists (Welcome.limits.max_message_bytes); 0: the Agent's limit.
   uint64 max_message_bytes = 6;
   // Reserved for §6.5; unset: no transform.
   TransformSpec transform = 7;
 }
 
-// Complete definition of a type including all types it depends on (§6.3, §6.8).
+// Complete definition of a type including all types it depends on (§6.3, §6.8), read from
+// the ament index of the Agent's ROS environment (the installed .msg files).
 message TypeDefinition {
+  // "<package>/msg/<Name>".
   string type = 1;
-  // "ros2msg" or "ros2idl", as in MCAP schemas.
+  // "ros2msg" or "ros2idl", as in MCAP schemas. The Agent sends "ros2msg".
   string encoding = 2;
-  // MCAP-style text: the type's definition, then each dependency after a line of "="
-  // and "MSG: <package>/<name>".
+  // MCAP-style text joined as rosbag2 joins it: the type's .msg file, then for each
+  // dependency "\n", a line of 80 "=", "MSG: <package>/<Name>\n" and its .msg file.
   string text = 3;
 }
 
+// Fails with INVALID_ARGUMENT for a malformed name and NOT_FOUND when the type or one of its
+// dependencies has no .msg file on the Agent, which includes services, actions and the
+// message types derived from them (e.g. "pkg/action/X_FeedbackMessage").
 message GetTypeDefinitionRequest {
   RequestHeader header = 1;
+  // "<package>/msg/<Name>" or "<package>/<Name>".
   string type = 2;
 }
 
@@ -51,8 +72,8 @@ message Subscribed {
   string type = 2;
   // The QoS actually used.
   Qos qos = 3;
-  // Unset when the type is not installed on the Agent (NOT_FOUND, §6.8): the topic is
-  // still delivered and the client shows sizes only.
+  // Unset when the Agent has no definition (GetTypeDefinition would fail with NOT_FOUND,
+  // §6.8): the topic is still delivered and the client shows sizes only.
   TypeDefinition definition = 4;
 }
 
@@ -69,10 +90,15 @@ message RawMessage {
   bool omitted = 6;
 }
 
+// Up to 256 messages and 1 MiB, but at least one message when any is queued. No messages
+// when the batch only reports drops (all queued messages of the subscription were dropped).
+// Clients accept gRPC messages of max(1 MiB, the effective max_message_bytes) plus 64 KiB.
 message MessageBatch {
   uint64 subscription_id = 1;
   repeated RawMessage messages = 2;
-  // Dropped by the full send queue (DropOldest) since the previous batch.
+  // Dropped since the previous batch because the send queue was full. All subscriptions of
+  // a session share one queue (`send_queue_messages`, `send_queue_bytes`); when it is full
+  // the oldest message of the session goes, whichever subscription it belongs to.
   uint64 dropped_since_last = 3;
   // The transform applied to these messages; unset: none.
   TransformSpec transform_applied = 4;

@@ -1,14 +1,12 @@
 #include "ros2studio_agent/graph_monitor.hpp"
 
-#include <algorithm>
-#include <cstdint>
-#include <limits>
 #include <map>
 #include <memory>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "ros2studio_agent/qos.hpp"
 
 namespace ros2studio_agent
 {
@@ -19,76 +17,6 @@ namespace
 /// Graph events come in bursts (one per discovered endpoint); one collection after a short
 /// pause covers a whole burst.
 constexpr std::chrono::milliseconds kSettle{50};
-
-/// rmw_time_t -> nanoseconds; INT64_MAX is "infinite". Unset for "unspecified" (0).
-std::optional<int64_t> duration_ns(const rmw_time_t & time)
-{
-  if (time.sec == 0 && time.nsec == 0) {
-    return std::nullopt;
-  }
-  constexpr uint64_t max = std::numeric_limits<int64_t>::max();
-  if (time.sec >= max / 1000000000u) {
-    return std::numeric_limits<int64_t>::max();
-  }
-  const uint64_t ns = time.sec * 1000000000u + time.nsec;
-  return ns >= max ? std::numeric_limits<int64_t>::max() : static_cast<int64_t>(ns);
-}
-
-v1::Qos to_qos(const rmw_qos_profile_t & p)
-{
-  v1::Qos qos;
-  switch (p.reliability) {
-    case RMW_QOS_POLICY_RELIABILITY_RELIABLE:
-      qos.set_reliability(v1::Qos::RELIABILITY_RELIABLE);
-      break;
-    case RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT:
-      qos.set_reliability(v1::Qos::RELIABILITY_BEST_EFFORT);
-      break;
-    default:
-      break;
-  }
-  switch (p.durability) {
-    case RMW_QOS_POLICY_DURABILITY_VOLATILE:
-      qos.set_durability(v1::Qos::DURABILITY_VOLATILE);
-      break;
-    case RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL:
-      qos.set_durability(v1::Qos::DURABILITY_TRANSIENT_LOCAL);
-      break;
-    default:
-      break;
-  }
-  switch (p.history) {
-    case RMW_QOS_POLICY_HISTORY_KEEP_LAST:
-      qos.set_history(v1::Qos::HISTORY_KEEP_LAST);
-      break;
-    case RMW_QOS_POLICY_HISTORY_KEEP_ALL:
-      qos.set_history(v1::Qos::HISTORY_KEEP_ALL);
-      break;
-    default:
-      break;
-  }
-  qos.set_depth(static_cast<uint32_t>(std::min<size_t>(p.depth, UINT32_MAX)));
-  switch (p.liveliness) {
-    case RMW_QOS_POLICY_LIVELINESS_AUTOMATIC:
-      qos.set_liveliness(v1::Qos::LIVELINESS_AUTOMATIC);
-      break;
-    case RMW_QOS_POLICY_LIVELINESS_MANUAL_BY_TOPIC:
-      qos.set_liveliness(v1::Qos::LIVELINESS_MANUAL_BY_TOPIC);
-      break;
-    default:
-      break;
-  }
-  if (const auto ns = duration_ns(p.deadline)) {
-    qos.set_deadline_ns(*ns);
-  }
-  if (const auto ns = duration_ns(p.lifespan)) {
-    qos.set_lifespan_ns(*ns);
-  }
-  if (const auto ns = duration_ns(p.liveliness_lease_duration)) {
-    qos.set_liveliness_lease_duration_ns(*ns);
-  }
-  return qos;
-}
 
 /// rmw_dds_common's placeholder for an endpoint whose participant has not yet announced its
 /// nodes; a later graph event fills in the name.

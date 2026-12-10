@@ -10,6 +10,7 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
+find_package(ament_index_cpp REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rmw REQUIRED)
 
@@ -87,8 +88,13 @@ add_library(ros2studio_agent_core STATIC
   src/config.cpp
   src/graph.cpp
   src/graph_monitor.cpp
+  src/qos.cpp
+  src/send_queue.cpp
   src/session.cpp
-  src/streams.cpp)
+  src/streams.cpp
+  src/subscribe_stream.cpp
+  src/topic_hub.cpp
+  src/type_definitions.cpp)
 target_include_directories(ros2studio_agent_core PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 target_compile_options(ros2studio_agent_core PRIVATE ${AGENT_WARNINGS})
@@ -96,7 +102,7 @@ target_compile_definitions(ros2studio_agent_core PRIVATE
   ROS2STUDIO_AGENT_VERSION="${ros2studio_agent_VERSION}"
   ROS2STUDIO_ROS_DISTRO="$ENV{ROS_DISTRO}")
 target_link_libraries(ros2studio_agent_core PUBLIC
-  ros2studio_agent_proto rclcpp::rclcpp rmw::rmw)
+  ros2studio_agent_proto ament_index_cpp::ament_index_cpp rclcpp::rclcpp rmw::rmw)
 
 add_executable(agent src/main.cpp)
 target_compile_options(agent PRIVATE ${AGENT_WARNINGS})
@@ -116,7 +122,7 @@ if(BUILD_TESTING)
   endif()
 
   find_package(ament_cmake_gtest REQUIRED)
-  foreach(name config session handshake graph)
+  foreach(name config session handshake graph send_queue)
     ament_add_gtest(test_${name} test/test_${name}.cpp TIMEOUT 60)
     target_compile_options(test_${name} PRIVATE ${AGENT_WARNINGS})
     target_link_libraries(test_${name} ros2studio_agent_core)
@@ -126,13 +132,32 @@ if(BUILD_TESTING)
   find_package(std_msgs REQUIRED)
   find_package(rcl_interfaces REQUIRED)
   find_package(rosidl_typesupport_introspection_cpp REQUIRED)
+  find_package(type_description_interfaces REQUIRED)
   ament_add_gtest(test_capabilities test/test_capabilities.cpp TIMEOUT 120)
   target_compile_options(test_capabilities PRIVATE ${AGENT_WARNINGS})
   target_link_libraries(test_capabilities
     rclcpp::rclcpp
     ${rcl_interfaces_TARGETS}
     ${std_msgs_TARGETS}
+    ${type_description_interfaces_TARGETS}
     rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp)
+
+  # Subscribe and GetTypeDefinition with installed types, among them one the Agent is not
+  # built with (the package ros2studio_agent_test_msgs next to this one).
+  find_package(sensor_msgs REQUIRED)
+  find_package(ros2studio_agent_test_msgs REQUIRED)
+  foreach(name type_definitions subscribe)
+    ament_add_gtest(test_${name} test/test_${name}.cpp TIMEOUT 180)
+    target_compile_options(test_${name} PRIVATE ${AGENT_WARNINGS})
+    target_link_libraries(test_${name}
+      ros2studio_agent_core
+      ${ros2studio_agent_test_msgs_TARGETS}
+      ${sensor_msgs_TARGETS}
+      ${std_msgs_TARGETS})
+  endforeach()
+  # The definitions are compared with what rosbag2 writes into MCAP schemas.
+  find_package(rosbag2_cpp REQUIRED)
+  target_link_libraries(test_type_definitions rosbag2_cpp::rosbag2_cpp)
 
   # GetGraph / WatchGraph against peers in their own contexts (own DDS participants).
   find_package(rclcpp_action REQUIRED)

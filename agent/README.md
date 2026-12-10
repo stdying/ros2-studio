@@ -41,7 +41,9 @@ ros2 launch ros2studio_agent agent.launch.py [params_file:=my_agent.yaml]
 ros2 run ros2studio_agent agent --ros-args --params-file config/agent.yaml
 ```
 
-参数见 `config/agent.yaml`：监听地址与端口（默认 `127.0.0.1:50151`；非回环地址在支持 TLS 与令牌（P7-02）之前拒绝启动）、`robot_id`、心跳间隔、会话数与各项限额、Graph 增量历史长度与可选的轮询周期。
+参数见 `config/agent.yaml`：监听地址与端口（默认 `127.0.0.1:50151`；非回环地址在支持 TLS 与令牌（P7-02）之前拒绝启动）、`robot_id`、心跳间隔、会话数与各项限额（订阅数、限速、单条消息大小、每个会话的发送队列）、Graph 增量历史长度与可选的轮询周期。
+
+订阅只能用于 Agent 所在 ROS 环境里装了的消息类型（`GenericSubscription` 要加载该类型的 type support 库）：机器人上自定义的消息包要在启动 Agent 的同一个环境里 source。类型定义从同一环境的 `share/<包>/msg/*.msg` 读取。
 
 ## 结构
 
@@ -49,12 +51,18 @@ ros2 run ros2studio_agent agent --ros-args --params-file config/agent.yaml
 | --- | --- |
 | `src/config.cpp` | 参数声明、校验（§14.1） |
 | `src/session.cpp` | 会话表：Hello 打开，Heartbeat 续期，三个心跳周期未续期即过期 |
-| `src/agent_service.cpp` | gRPC 服务（callback API）：Hello / Heartbeat、GetGraph / WatchGraph，其余 rpc 暂为 UNIMPLEMENTED |
+| `src/agent_service.cpp` | gRPC 服务（callback API）：Hello / Heartbeat、GetGraph / WatchGraph、Subscribe / GetTypeDefinition，其余 rpc 暂为 UNIMPLEMENTED |
 | `src/graph.cpp` | Graph 状态、差分、Action 推断；`GraphStore`：单调 cursor 与有界增量历史 |
 | `src/graph_monitor.cpp` | 独立线程：收到 ROS Graph 事件后采集整张 Graph 交给 `GraphStore` 差分 |
 | `src/streams.cpp` | 服务端流登记表：有新数据时唤醒，会话过期或 Agent 退出时结束流 |
+| `src/topic_hub.cpp` | 共享的 ROS 订阅（`GenericSubscription`）：同一 Topic、类型、QoS 的客户端共用一个，最后一个离开时释放；TRANSIENT_LOCAL 的每个客户端单独一个，各自从 DDS 拿到发布端的历史消息 |
+| `src/qos.cpp` | QoS 与协议互转；按发布者自适应的默认 QoS（同 rosbag2）与客户端覆盖 |
+| `src/send_queue.cpp` | 每个会话的有界发送队列：每个订阅限速、超大消息只留元数据，满时丢弃整个会话最旧的消息 |
+| `src/subscribe_stream.cpp` | Subscribe 流：先发 `Subscribed`，再从发送队列取批次 |
+| `src/type_definitions.cpp` | 从 ament 索引拼出类型定义（主类型 + 依赖，与 rosbag2 相同的格式），带缓存 |
 | `src/agent.cpp` | 组装节点 `ros2studio_agent` 与 gRPC 服务端；gRPC 在自己的线程上，与 rclcpp executor 互不阻塞 |
-| `test/` | 配置、会话、握手（gRPC 测试客户端）、Graph 模型与 GetGraph / WatchGraph、目标 Distribution 能力探测 |
+| `test/` | 配置、会话、握手（gRPC 测试客户端）、Graph 模型与 GetGraph / WatchGraph、发送队列、类型定义、Subscribe、目标 Distribution 能力探测 |
+| `test_msgs/` | 包 `ros2studio_agent_test_msgs`：只给测试用的自定义消息类型（Agent 不以它构建），与 Agent 一起由 colcon 构建 |
 | `cmake/aarch64-linux-gnu.cmake` | arm64 交叉编译的 CMake toolchain 文件 |
 
 ## tools/

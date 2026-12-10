@@ -17,9 +17,11 @@
 #include "rclcpp/serialization.hpp"
 #include "rclcpp/typesupport_helpers.hpp"
 #include "rmw/rmw.h"
+#include "rosidl_runtime_c/type_hash.h"
 #include "rosidl_typesupport_introspection_cpp/identifier.hpp"
 #include "rosidl_typesupport_introspection_cpp/message_introspection.hpp"
 #include "std_msgs/msg/string.hpp"
+#include "type_description_interfaces/srv/get_type_description.hpp"
 
 using namespace std::chrono_literals;
 
@@ -201,4 +203,55 @@ TEST_F(Capabilities, MessageDefinitionsInTheAmentIndex)
     start = end + 1;
   }
   EXPECT_TRUE(found);
+}
+
+// Type definitions over the network (REP-2011): a node's ~/get_type_description describes
+// the types its endpoints use. Probed as a source for types not installed on the Agent.
+TEST_F(Capabilities, TypeDescriptionService)
+{
+  const std::string type = "diagnostic_msgs/msg/DiagnosticStatus";
+  auto peer = std::make_shared<rclcpp::Node>("capability_type_peer");
+  auto pub = peer->create_generic_publisher("/probe_status", type, 10);
+  executor.add_node(peer);
+
+  std::vector<rclcpp::TopicEndpointInfo> endpoints;
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  while (endpoints.empty() && std::chrono::steady_clock::now() < deadline) {
+    endpoints = node->get_publishers_info_by_topic("/probe_status");
+    executor.spin_some(50ms);
+  }
+  ASSERT_EQ(endpoints.size(), 1u);
+  char * hash = nullptr;
+  ASSERT_EQ(
+    rosidl_stringify_type_hash(
+      &endpoints[0].topic_type_hash(), rcutils_get_default_allocator(), &hash), RCUTILS_RET_OK);
+  using GetTypeDescription = type_description_interfaces::srv::GetTypeDescription;
+  auto request = std::make_shared<GetTypeDescription::Request>();
+  request->type_name = type;
+  request->type_hash = hash;
+  request->include_type_sources = true;
+  rcutils_get_default_allocator().deallocate(hash, nullptr);
+
+  auto client =
+    node->create_client<GetTypeDescription>("/capability_type_peer/get_type_description");
+  ASSERT_TRUE(client->wait_for_service(10s));
+  auto future = client->async_send_request(request);
+  ASSERT_EQ(executor.spin_until_future_complete(future, 10s), rclcpp::FutureReturnCode::SUCCESS);
+  const auto response = future.get();
+  ASSERT_TRUE(response->successful) << response->failure_reason;
+  const auto & description = response->type_description;
+  EXPECT_EQ(description.type_description.type_name, type);
+  // Fields only: TypeDescription has no constants (DiagnosticStatus.OK, WARN, ...) and no
+  // comments; nested types come along.
+  EXPECT_EQ(description.type_description.fields.size(), 5u);
+  ASSERT_EQ(description.referenced_type_descriptions.size(), 1u);
+  EXPECT_EQ(description.referenced_type_descriptions[0].type_name, "diagnostic_msgs/msg/KeyValue");
+  // The source text, when sent, would carry the constants.
+  RecordProperty("type_sources", std::to_string(response->type_sources.size()));
+  for (const auto & source : response->type_sources) {
+    RecordProperty("type_source_" + source.type_name, source.encoding);
+    RecordProperty(
+      "type_source_has_constants_" + source.type_name,
+      source.raw_file_contents.find("OK=0") != std::string::npos ? "yes" : "no");
+  }
 }

@@ -24,9 +24,19 @@ void each(const std::vector<std::shared_ptr<StreamLink>> & links, F && f)
 
 }  // namespace
 
-uint64_t StreamRegistry::add(const std::string & session_id, std::shared_ptr<StreamLink> link)
+uint64_t StreamRegistry::add(
+  const std::string & session_id, std::shared_ptr<StreamLink> link, std::size_t max_per_session)
 {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (max_per_session > 0) {
+    std::size_t count = 0;
+    for (const auto & [id, entry] : entries_) {
+      count += entry.session_id == session_id ? 1 : 0;
+    }
+    if (count >= max_per_session) {
+      return 0;
+    }
+  }
   const uint64_t id = next_id_++;
   entries_[id] = Entry{session_id, std::move(link)};
   return id;
