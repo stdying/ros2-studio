@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use crate::broker::{Caller, Interface, Service, ServiceContext, ServiceDescriptor, StreamHandle};
 use crate::clock::{post_after, Clock, TimerId};
-use crate::error::{CodedError, ErrorInfo};
+use crate::error::ErrorInfo;
 use crate::interfaces::connection::{
     ConnectionError, ConnectionInfo, ConnectionMsg, ConnectionService, ConnectionState, ConnectionStateChanged, ConnectionTarget,
     LinkFactory, Msg, SubscriptionFailed, TopicRequest, TopicStreamStatus,
@@ -27,6 +27,10 @@ use stream::{Gate, StreamTask};
 /// The first retry delay; doubled per failed attempt up to [`BACKOFF_MAX`].
 pub const BACKOFF_START: Duration = Duration::from_secs(1);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+/// `RESYNC_REQUIRED` answers in a row (without a Graph delta applied in between) after
+/// which the session counts as failed and backs off, instead of refetching forever.
+pub const MAX_RESYNCS: u32 = 3;
 
 /// What the service needs from the app.
 #[derive(Clone)]
@@ -83,7 +87,11 @@ struct Connection {
     timer: Option<TimerId>,
     graph: Option<GraphSnapshot>,
     clock_offset_ns: Arc<AtomicI64>,
+    /// Set by the session's first heartbeat; the topic streams start then, so that no
+    /// message is mapped onto the timeline with a made-up offset (spec §8.3).
     clock_offset_known: bool,
+    /// `RESYNC_REQUIRED` answers since the last applied delta (see [`MAX_RESYNCS`]).
+    resyncs: u32,
 }
 
 struct TopicStream {
@@ -165,6 +173,9 @@ impl Machine<'_> {
         self.end_session(c);
         c.generation.bump();
         c.retry_in = None;
+        // A new session may be with a restarted Agent and another clock.
+        c.clock_offset_known = false;
+        c.resyncs = 0;
         self.transition(c, ConnectionState::Connecting, None);
         let stamp = c.hello.bump(&c.generation);
         let hello = Hello { protocol_version: PROTOCOL_VERSION, client_id: self.deps.client_id.clone(), token: c.target.token.clone() };
@@ -206,12 +217,29 @@ impl Machine<'_> {
         self.fetch_graph(c);
         self.heartbeat(c);
         c.streams_stamp = Some(c.streams.bump(&c.generation));
+        // The topic streams start with the first heartbeat (`heartbeat_received`).
+    }
+
+    /// Opens the session's topic streams, skipping those that failed or whose consumer is
+    /// gone (and forgetting the latter).
+    fn start_streams(&mut self, c: &Connection) {
+        self.streams.retain(|s| s.gate.is_open());
         let source = c.target.source_id.clone();
         for i in 0..self.streams.len() {
             if self.streams[i].source == source && self.streams[i].error.is_none() {
                 self.start_stream(c, i);
             }
         }
+    }
+
+    /// The Graph must be fetched again; after too many times in a row the session fails.
+    fn resync(&mut self, c: &mut Connection) {
+        c.resyncs += 1;
+        if c.resyncs > MAX_RESYNCS {
+            return self.fail(c, LinkError::ResyncRequired);
+        }
+        self.transition(c, ConnectionState::Syncing, None);
+        self.fetch_graph(c);
     }
 
     fn fetch_graph(&self, c: &mut Connection) {
@@ -267,11 +295,14 @@ impl Machine<'_> {
         );
     }
 
-    fn heartbeat_received(&self, c: &mut Connection, sample: HeartbeatSample) {
+    fn heartbeat_received(&mut self, c: &mut Connection, sample: HeartbeatSample) {
         // NTP-style: the Agent's clock minus ours, assuming symmetric delays.
         let offset = ((sample.agent_receive_ns - sample.client_send_ns) + (sample.agent_send_ns - sample.client_receive_ns)) / 2;
         c.clock_offset_ns.store(offset, Ordering::Relaxed);
-        c.clock_offset_known = true;
+        if !c.clock_offset_known {
+            c.clock_offset_known = true;
+            self.start_streams(c);
+        }
         let interval = c.welcome.as_ref().map_or(Duration::from_secs(1), |w| w.heartbeat_interval);
         let msg = ConnectionMsg::from(Msg::HeartbeatDue { source: c.target.source_id.clone(), generation: c.generation.current() });
         self.cancel_timer(c);
@@ -282,6 +313,9 @@ impl Machine<'_> {
     fn start_stream(&self, c: &Connection, index: usize) {
         let Some(stamp) = c.streams_stamp else { return };
         let topic = &self.streams[index];
+        if !topic.gate.is_open() {
+            return;
+        }
         topic.gate.open(stamp);
         let task = StreamTask {
             link: Arc::clone(&c.link),
@@ -301,11 +335,13 @@ impl Machine<'_> {
     }
 
     fn stream_ended(&mut self, c: &mut Connection, stream: StreamId, error: LinkError) {
-        if error.retryable() {
+        // The connection or session is gone: the whole connection fails and retries.
+        if matches!(error, LinkError::Unavailable | LinkError::Unauthenticated | LinkError::Incompatible { .. }) {
             return self.fail(c, error);
         }
-        // Refused by the Agent (permission, unknown topic): this stream stops, the
-        // connection goes on.
+        // Refused by the Agent (permission, unknown topic, a limit such as the number of
+        // subscriptions): this stream stops, the connection goes on. Retrying the whole
+        // connection would subscribe everything again and hit the same refusal.
         let info = ErrorInfo::from(error);
         if let Some(s) = self.streams.iter_mut().find(|s| s.id == stream) {
             s.gate.close();
@@ -357,6 +393,7 @@ impl ConnectionService for ConnectionServiceImpl {
             graph: None,
             clock_offset_ns: Arc::new(AtomicI64::new(0)),
             clock_offset_known: false,
+            resyncs: 0,
         };
         self.connections.insert(source.clone(), connection);
         self.reconnect(&source)
@@ -418,7 +455,7 @@ impl ConnectionService for ConnectionServiceImpl {
         });
         let Self { deps, ctx, connections, streams } = self;
         let c = &connections[&request.source];
-        if c.state.has_session() {
+        if c.state.has_session() && c.clock_offset_known {
             let index = streams.len() - 1;
             Machine { deps, ctx: ctx.as_ref(), streams }.start_stream(c, index);
         }
@@ -456,7 +493,7 @@ impl ConnectionService for ConnectionServiceImpl {
                 }
                 match result {
                     Ok(snapshot) => machine.graph_received(c, snapshot),
-                    Err(LinkError::ResyncRequired) => machine.fetch_graph(c),
+                    Err(LinkError::ResyncRequired) => machine.resync(c),
                     Err(error) => machine.fail(c, error),
                 }
             }
@@ -466,14 +503,12 @@ impl ConnectionService for ConnectionServiceImpl {
                 }
                 match result {
                     Ok(delta) => {
+                        c.resyncs = 0;
                         if let Some(graph) = c.graph.as_mut() {
                             graph::apply(graph, delta);
                         }
                     }
-                    Err(LinkError::ResyncRequired) => {
-                        machine.transition(c, ConnectionState::Syncing, None);
-                        machine.fetch_graph(c);
-                    }
+                    Err(LinkError::ResyncRequired) => machine.resync(c),
                     Err(error) => machine.fail(c, error),
                 }
             }

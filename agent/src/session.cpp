@@ -1,6 +1,11 @@
 #include "ros2studio_agent/session.hpp"
 
+#include <sys/random.h>
+
+#include <cerrno>
+#include <cstdint>
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -8,19 +13,38 @@
 namespace ros2studio_agent
 {
 
+std::string session_tag(const std::string & session_id)
+{
+  // FNV-1a, 32 bits: enough to tell sessions apart in a log, useless to an attacker.
+  uint32_t hash = 2166136261u;
+  for (const unsigned char c : session_id) {
+    hash = (hash ^ c) * 16777619u;
+  }
+  char text[9];
+  std::snprintf(text, sizeof(text), "%08x", static_cast<unsigned>(hash));
+  return text;
+}
+
 SessionRegistry::SessionRegistry(
   std::size_t max_sessions, std::chrono::milliseconds timeout, Clock clock)
-: max_sessions_(max_sessions), timeout_(timeout), clock_(std::move(clock)),
-  random_(std::random_device{}())
+: max_sessions_(max_sessions), timeout_(timeout), clock_(std::move(clock))
 {
 }
 
-std::optional<std::string> SessionRegistry::open(const std::string & client_id)
+std::optional<std::string> SessionRegistry::open(
+  const std::string & client_id, const std::string & previous)
 {
   std::lock_guard<std::mutex> lock(mutex_);
   const auto now = clock_();
   for (auto & id : expire_locked(now)) {
     ended_.push_back(std::move(id));
+  }
+  if (!previous.empty()) {
+    const auto it = sessions_.find(previous);
+    if (it != sessions_.end() && it->second.client_id == client_id) {
+      ended_.push_back(it->first);
+      sessions_.erase(it);
+    }
   }
   if (sessions_.size() >= max_sessions_) {
     return std::nullopt;
@@ -83,10 +107,22 @@ std::vector<std::string> SessionRegistry::expire_locked(std::chrono::steady_cloc
 
 std::string SessionRegistry::new_id()
 {
+  unsigned char bytes[16];
+  std::size_t filled = 0;
+  while (filled < sizeof(bytes)) {
+    const ssize_t n = getrandom(bytes + filled, sizeof(bytes) - filled, 0);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      throw std::runtime_error("getrandom failed");
+    }
+    filled += static_cast<std::size_t>(n);
+  }
   char text[33];
-  std::snprintf(
-    text, sizeof(text), "%016llx%016llx", static_cast<unsigned long long>(random_()),
-    static_cast<unsigned long long>(random_()));
+  for (std::size_t i = 0; i < sizeof(bytes); ++i) {
+    std::snprintf(text + 2 * i, 3, "%02x", bytes[i]);
+  }
   return text;
 }
 

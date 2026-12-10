@@ -17,6 +17,8 @@ namespace
 /// Graph events come in bursts (one per discovered endpoint); one collection after a short
 /// pause covers a whole burst.
 constexpr std::chrono::milliseconds kSettle{50};
+/// Collections of one change that may come out incomplete before the result is used.
+constexpr int kMaxIncomplete = 3;
 
 /// rmw_dds_common's placeholder for an endpoint whose participant has not yet announced its
 /// nodes; a later graph event fills in the name.
@@ -40,7 +42,7 @@ void add_endpoints(
 
 }  // namespace
 
-GraphState collect_graph(rclcpp::Node & node)
+GraphState collect_graph(rclcpp::Node & node, bool * complete)
 {
   // Entities may disappear between two queries; a query about a vanished node throws, and
   // the event of that change triggers the next collection, so it is simply skipped.
@@ -85,6 +87,9 @@ GraphState collect_graph(rclcpp::Node & node)
       servers = graph->get_service_names_and_types_by_node(name, ns);
       clients = graph->get_client_names_and_types_by_node(name, ns);
     } catch (const std::exception &) {
+      if (complete != nullptr) {
+        *complete = false;
+      }
       continue;
     }
     for (const auto & [service_name, types] : servers) {
@@ -115,7 +120,9 @@ GraphMonitor::GraphMonitor(
 : node_(std::move(node)), store_(store), poll_interval_(poll_interval),
   event_(node_->get_graph_event())
 {
-  store_.update(collect_graph(*node_));
+  // Nodes coming and going while the Agent starts must not stop it: what fails here, the
+  // thread repeats.
+  collect_first_ = !collect(true, 0);
   thread_ = std::thread([this]() {run();});
 }
 
@@ -138,36 +145,65 @@ void GraphMonitor::stop()
   }
 }
 
+bool GraphMonitor::collect(bool by_event, int attempt)
+{
+  try {
+    bool complete = true;
+    auto state = collect_graph(*node_, &complete);
+    if (!complete && attempt < kMaxIncomplete) {
+      return false;
+    }
+    if (store_.update(std::move(state)) && !by_event) {
+      RCLCPP_DEBUG(node_->get_logger(), "graph change found by polling");
+    }
+    return true;
+  } catch (const std::exception & e) {
+    // E.g. the context is shutting down (the loop condition decides), or a node vanished
+    // in the middle of a query.
+    RCLCPP_DEBUG(node_->get_logger(), "graph collection failed: %s", e.what());
+    return false;
+  }
+}
+
 void GraphMonitor::run()
 {
   // Without polling, wake up now and then anyway to notice stop() and shutdown.
   const auto wait = poll_interval_.count() > 0 ? poll_interval_ : std::chrono::milliseconds(1000);
   const auto context = node_->get_node_base_interface()->get_context();
+  // Collections of the current change so far that had to be repeated.
+  int repeated = collect_first_ ? 1 : 0;
   while (!stop_ && context->is_valid()) {
-    try {
-      node_->wait_for_graph_change(event_, wait);
-    } catch (const std::exception & e) {
-      RCLCPP_ERROR(node_->get_logger(), "graph monitor stopped: %s", e.what());
-      return;
+    bool by_event = true;
+    if (repeated > 0) {
+      std::this_thread::sleep_for(kSettle);
+    } else {
+      try {
+        node_->wait_for_graph_change(event_, wait);
+      } catch (const std::exception & e) {
+        RCLCPP_ERROR(node_->get_logger(), "graph monitor stopped: %s", e.what());
+        return;
+      }
+      if (stop_) {
+        return;
+      }
+      by_event = event_->check_and_clear();
+      if (!by_event && poll_interval_.count() == 0) {
+        continue;
+      }
+      if (by_event) {
+        std::this_thread::sleep_for(kSettle);
+      }
     }
     if (stop_) {
       return;
     }
-    const bool by_event = event_->check_and_clear();
-    if (!by_event && poll_interval_.count() == 0) {
-      continue;
-    }
-    if (by_event) {
-      std::this_thread::sleep_for(kSettle);
-      event_->check_and_clear();
-    }
-    try {
-      if (store_.update(collect_graph(*node_)) && !by_event) {
-        RCLCPP_DEBUG(node_->get_logger(), "graph change found by polling");
-      }
-    } catch (const std::exception & e) {
-      // E.g. the context is shutting down; the loop condition decides.
-      RCLCPP_DEBUG(node_->get_logger(), "graph collection failed: %s", e.what());
+    // Events of the change being collected are covered by this collection.
+    event_->check_and_clear();
+    // Repeated until it succeeds; one that keeps failing waits for the next change.
+    if (collect(by_event, repeated) || repeated >= kMaxIncomplete) {
+      repeated = 0;
+    } else {
+      ++repeated;
     }
   }
 }

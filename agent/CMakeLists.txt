@@ -143,21 +143,29 @@ if(BUILD_TESTING)
     rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp)
 
   # Subscribe and GetTypeDefinition with installed types, among them one the Agent is not
-  # built with (the package ros2studio_agent_test_msgs next to this one).
-  find_package(sensor_msgs REQUIRED)
-  find_package(ros2studio_agent_test_msgs REQUIRED)
-  foreach(name type_definitions subscribe)
-    ament_add_gtest(test_${name} test/test_${name}.cpp TIMEOUT 180)
-    target_compile_options(test_${name} PRIVATE ${AGENT_WARNINGS})
-    target_link_libraries(test_${name}
-      ros2studio_agent_core
-      ${ros2studio_agent_test_msgs_TARGETS}
-      ${sensor_msgs_TARGETS}
-      ${std_msgs_TARGETS})
-  endforeach()
-  # The definitions are compared with what rosbag2 writes into MCAP schemas.
-  find_package(rosbag2_cpp REQUIRED)
-  target_link_libraries(test_type_definitions rosbag2_cpp::rosbag2_cpp)
+  # built with: the package ros2studio_agent_test_msgs in test_msgs/. colcon does not find a
+  # package inside another one; `cargo xtask agent` names it. A plain colcon build of this
+  # package alone skips these tests.
+  find_package(ros2studio_agent_test_msgs QUIET)
+  if(ros2studio_agent_test_msgs_FOUND)
+    find_package(sensor_msgs REQUIRED)
+    foreach(name type_definitions subscribe)
+      ament_add_gtest(test_${name} test/test_${name}.cpp TIMEOUT 180)
+      target_compile_options(test_${name} PRIVATE ${AGENT_WARNINGS})
+      target_link_libraries(test_${name}
+        ros2studio_agent_core
+        ${ros2studio_agent_test_msgs_TARGETS}
+        ${sensor_msgs_TARGETS}
+        ${std_msgs_TARGETS})
+    endforeach()
+    # The definitions are compared with what rosbag2 writes into MCAP schemas.
+    find_package(rosbag2_cpp REQUIRED)
+    target_link_libraries(test_type_definitions rosbag2_cpp::rosbag2_cpp)
+  else()
+    message(STATUS
+      "ros2studio_agent_test_msgs not found (build agent/test_msgs too, as cargo xtask agent "
+      "does): test_type_definitions and test_subscribe are skipped")
+  endif()
 
   # GetGraph / WatchGraph against peers in their own contexts (own DDS participants).
   find_package(rclcpp_action REQUIRED)

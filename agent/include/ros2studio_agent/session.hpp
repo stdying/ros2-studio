@@ -8,13 +8,16 @@
 #include <functional>
 #include <mutex>
 #include <optional>
-#include <random>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace ros2studio_agent
 {
+
+/// A short, non-secret name of a session for logs: the session id is a bearer credential
+/// and must not be logged (logs reach /rosout). Hex of a hash of the id.
+std::string session_tag(const std::string & session_id);
 
 /// Thread-safe table of sessions. A session expires when it has not been touched for
 /// `timeout`; expired sessions are removed lazily and by expire(), which reports both.
@@ -27,8 +30,11 @@ public:
     std::size_t max_sessions, std::chrono::milliseconds timeout,
     Clock clock = std::chrono::steady_clock::now);
 
-  /// Opens a session and returns its id; nullopt when `max_sessions` are open.
-  std::optional<std::string> open(const std::string & client_id);
+  /// Opens a session and returns its id; nullopt when `max_sessions` are open. The id is
+  /// 128 bits from the kernel's CSPRNG. `previous` (a client that reconnects names the
+  /// session it had) ends that session first if it belongs to the same `client_id`, so that
+  /// retried Hellos do not hold slots until they expire.
+  std::optional<std::string> open(const std::string & client_id, const std::string & previous = {});
   /// Marks a session alive; false when it is unknown or has expired.
   bool touch(const std::string & session_id);
   /// Removes the expired sessions and returns the ids of all sessions that ended since the
@@ -54,7 +60,6 @@ private:
   std::unordered_map<std::string, Session> sessions_;
   /// Removed lazily, not yet returned by expire().
   std::vector<std::string> ended_;
-  std::mt19937_64 random_;
 };
 
 }  // namespace ros2studio_agent

@@ -218,9 +218,10 @@ fn parse_scalar(ty: &ElementType, text: &str, token: &str) -> Result<Value, Synt
     let invalid = || SyntaxError::InvalidValue { ty: token.to_owned(), value: text.to_owned() };
     let p = match ty {
         ElementType::Primitive(p) => *p,
-        ElementType::String { bound, .. } => {
+        ElementType::String { wide, bound } => {
             let value = unquote(text);
-            let len = value.chars().count();
+            // As CDR counts them: UTF-8 bytes, or UTF-16 code units for wstring.
+            let len = if *wide { value.encode_utf16().count() } else { value.len() };
             return match bound {
                 Some(bound) if len > *bound as usize => Err(SyntaxError::StringTooLong { bound: *bound, len }),
                 _ => Ok(Value::String(value)),

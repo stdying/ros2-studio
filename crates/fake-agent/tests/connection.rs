@@ -549,3 +549,83 @@ fn disconnecting_while_reconnecting_cancels_the_retry() {
     h.settle();
     assert_eq!(h.took("r1"), [Connecting, Reconnecting, Disconnected]);
 }
+
+#[test]
+fn a_subscription_refused_for_a_limit_leaves_the_connection_alone() {
+    let mut h = harness();
+    let agent = h.agent("r1");
+    agent.fail_next(Call::Subscribe, LinkError::ResourceExhausted);
+    let failures = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&failures);
+    h.broker.subscribe("connection.subscription_failed", move |e| sink.borrow_mut().push(e.data::<SubscriptionFailed>().unwrap().clone()));
+    h.connect("r1", None);
+    h.echo("r1");
+    h.until_state("r1", Live);
+    h.pump_until("the refusal", |_| !failures.borrow().is_empty());
+    assert_eq!(failures.borrow()[0].error.code, ErrorCode::ResourceExhausted);
+    h.settle();
+    assert_eq!(h.took("r1"), [Connecting, Syncing, Live]);
+    assert_eq!(agent.sessions(), 1);
+}
+
+#[test]
+fn messages_are_timed_with_the_offset_of_their_own_session() {
+    let mut h = harness();
+    let agent = h.agent("r1");
+    agent.set_clock(5_000_000, 0.0);
+    h.connect("r1", None);
+    h.echo("r1");
+    h.until_state("r1", Live);
+    wait_for_subscriber(&mut h, &agent);
+    agent.publish_json("/chatter", &json!({"data": "one"})).unwrap();
+    h.pump_until("one", |h| !h.received.is_empty());
+    let one = h.received.remove(0);
+    assert_eq!(one.timeline_time_ns, one.log_time_ns - 5_000_000);
+
+    // The Agent restarts with another clock: the old offset is forgotten, and the stream
+    // only opens once the new one is known.
+    agent.set_clock(9_000_000, 0.0);
+    agent.drop_connections();
+    h.until_state("r1", Reconnecting);
+    h.clock.advance(Duration::from_secs(1));
+    h.until_state("r1", Live);
+    wait_for_subscriber(&mut h, &agent);
+    assert_eq!(h.info("r1").clock_offset_ns, Some(9_000_000));
+    agent.publish_json("/chatter", &json!({"data": "two"})).unwrap();
+    h.pump_until("two", |h| !h.received.is_empty());
+    let two = h.received.remove(0);
+    assert_eq!(two.timeline_time_ns, two.log_time_ns - 9_000_000);
+}
+
+#[test]
+fn streams_dropped_by_their_consumer_are_not_opened_again() {
+    let mut h = harness();
+    let agent = h.agent("r1");
+    h.connect("r1", None);
+    h.echo("r1");
+    h.until_state("r1", Live);
+    wait_for_subscriber(&mut h, &agent);
+    h.streams.clear();
+    agent.drop_connections();
+    h.until_state("r1", Reconnecting);
+    h.clock.advance(Duration::from_secs(1));
+    h.until_state("r1", Live);
+    h.pump_until("the clock offset", |h| h.info("r1").clock_offset_ns.is_some());
+    h.settle();
+    assert_eq!(agent.subscriber_count("/chatter"), 0);
+}
+
+#[test]
+fn endless_resyncs_back_off() {
+    let mut h = harness();
+    let agent = h.agent("r1");
+    for _ in 0..=ros2studio_application::services::connection::MAX_RESYNCS {
+        agent.fail_next(Call::GetGraph, LinkError::ResyncRequired);
+    }
+    h.connect("r1", None);
+    h.until_state("r1", Reconnecting);
+    assert_eq!(h.took("r1"), [Connecting, Syncing, Reconnecting]);
+    assert_eq!(h.info("r1").last_error.unwrap().code, ErrorCode::ResyncRequired);
+    h.clock.advance(Duration::from_secs(1));
+    h.until_state("r1", Live);
+}

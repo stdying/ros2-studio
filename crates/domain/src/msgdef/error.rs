@@ -25,6 +25,13 @@ pub enum DefinitionError {
     Conflict { line: usize, type_name: TypeName },
     /// A dependency is given in a format this parser does not read (`IDL:`).
     Unsupported { line: usize, format: String },
+    /// The default message of a type is larger than [`MAX_DEFAULT_VALUES`](super::MAX_DEFAULT_VALUES)
+    /// values or [`MAX_DEFAULT_BYTES`](super::MAX_DEFAULT_BYTES) bytes (huge fixed-size arrays).
+    TooLarge { line: usize, type_name: TypeName },
+    /// The text is longer than [`MAX_TEXT_BYTES`](super::MAX_TEXT_BYTES).
+    TextTooLong { len: usize },
+    /// The registry would hold more than [`MAX_TYPES`](super::MAX_TYPES) types.
+    RegistryFull,
 }
 
 impl CodedError for DefinitionError {
@@ -33,10 +40,13 @@ impl CodedError for DefinitionError {
             DefinitionError::MissingType { .. } => ErrorCode::NotFound,
             DefinitionError::Conflict { .. } => ErrorCode::AlreadyExists,
             DefinitionError::Unsupported { .. } => ErrorCode::Unimplemented,
+            DefinitionError::RegistryFull => ErrorCode::ResourceExhausted,
             DefinitionError::InvalidTypeName { .. }
             | DefinitionError::Syntax { .. }
             | DefinitionError::Recursive { .. }
             | DefinitionError::TooDeep { .. }
+            | DefinitionError::TooLarge { .. }
+            | DefinitionError::TextTooLong { .. }
             | DefinitionError::DuplicateType { .. } => ErrorCode::InvalidArgument,
         }
     }
@@ -51,11 +61,12 @@ impl DefinitionError {
     /// The 1-based line of the text the error is about.
     pub fn line(&self) -> Option<usize> {
         match self {
-            DefinitionError::InvalidTypeName { .. } => None,
+            DefinitionError::InvalidTypeName { .. } | DefinitionError::TextTooLong { .. } | DefinitionError::RegistryFull => None,
             DefinitionError::Syntax { line, .. }
             | DefinitionError::MissingType { line, .. }
             | DefinitionError::Recursive { line, .. }
             | DefinitionError::TooDeep { line, .. }
+            | DefinitionError::TooLarge { line, .. }
             | DefinitionError::DuplicateType { line, .. }
             | DefinitionError::Conflict { line, .. }
             | DefinitionError::Unsupported { line, .. } => Some(*line),
@@ -78,6 +89,13 @@ impl fmt::Display for DefinitionError {
                 write!(f, "line {line}: type `{type_name}` differs from the definition already known")
             }
             DefinitionError::Unsupported { line, format } => write!(f, "line {line}: `{format}` definitions are not supported"),
+            DefinitionError::TooLarge { line, type_name } => {
+                write!(f, "line {line}: the fixed-size arrays of type `{type_name}` make its messages too large")
+            }
+            DefinitionError::TextTooLong { len } => {
+                write!(f, "the definition text has {len} bytes, more than {}", super::MAX_TEXT_BYTES)
+            }
+            DefinitionError::RegistryFull => write!(f, "more than {} types are registered", super::MAX_TYPES),
         }
     }
 }
@@ -126,7 +144,9 @@ impl fmt::Display for SyntaxError {
             SyntaxError::InvalidConstantType(ty) => write!(f, "constants must be primitives or strings, not `{ty}`"),
             SyntaxError::MessageDefault(ty) => write!(f, "fields of message type `{ty}` cannot have default values"),
             SyntaxError::ArrayLength { ty, len } => write!(f, "a default with {len} elements does not fit `{ty}`"),
-            SyntaxError::StringTooLong { bound, len } => write!(f, "a string of {len} characters exceeds the bound {bound}"),
+            SyntaxError::StringTooLong { bound, len } => {
+                write!(f, "a string of length {len} (bytes, or UTF-16 units for wstring) exceeds the bound {bound}")
+            }
             SyntaxError::DuplicateName(name) => write!(f, "`{name}` is defined twice"),
             SyntaxError::UnexpectedSeparator => f.write_str("unexpected `---`"),
             SyntaxError::MissingSeparator => f.write_str("a service needs a `---` line between request and response"),

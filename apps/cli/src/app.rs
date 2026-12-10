@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,9 +22,14 @@ use ros2studio_application::services::connection::{descriptor, ConnectionDeps, C
 use ros2studio_application::task::Poster;
 use ros2studio_fake_agent::{FakeAgent, Script};
 
+use crate::error::CliError;
 use crate::print;
 use crate::{Args, Command};
 
+/// The main loop's queue. Not bounded by blocking: the main loop posts to itself (Broker
+/// events), so a full queue would stall it for good. Its traffic is bounded instead: each
+/// message answers one request or reports one Graph change, heartbeat or stream end, and
+/// message data stays in the bounded topic streams, of which at most one `Wake` is queued.
 enum AppMsg {
     Broker(BrokerMsg),
     Connection(ConnectionMsg),
@@ -40,11 +46,12 @@ fn poster<M: Send + 'static>(tx: &mpsc::Sender<AppMsg>, wrap: fn(M) -> AppMsg) -
     })
 }
 
-/// A fatal setup error, printed as is.
-pub(crate) struct Fatal(pub(crate) String);
-
-pub(crate) fn run(args: Args) -> Result<ExitCode, Fatal> {
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| Fatal(e.to_string()))?;
+pub(crate) fn run(args: Args) -> Result<ExitCode, CliError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|e| CliError::io("tokio runtime", &e))?;
     let clock = Arc::new(SystemClock::new());
     let (tx, rx) = mpsc::channel();
 
@@ -53,10 +60,10 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, Fatal> {
     let mut targets = Vec::new();
     for path in &args.fakes {
         let (address, agent, script) = load_fake(path)?;
-        script.run(&agent, runtime.handle()).map_err(|e| Fatal(format!("{}: {e}", path.display())))?;
+        script.run(&agent, runtime.handle()).map_err(|e| CliError::setup(path.display().to_string(), e))?;
         let source = SourceId::new(format!("agent:{}", script.robot_id));
         if targets.iter().any(|t: &ConnectionTarget| t.source_id == source) {
-            return Err(Fatal(format!("two fake Agents for robot `{}`", script.robot_id)));
+            return Err(CliError::DuplicateRobot(script.robot_id.clone()));
         }
         targets.push(ConnectionTarget { source_id: source, address: address.clone(), token: script.token.clone().map(Secret::new) });
         fakes.insert(address, agent);
@@ -80,11 +87,11 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, Fatal> {
         client_id: format!("ros2studio-cli/{}", env!("CARGO_PKG_VERSION")),
     };
     let service = Box::new(ConnectionServiceImpl::new(deps));
-    broker.register::<dyn ConnectionService>(descriptor(), service).map_err(|e| Fatal(e.to_string()))?;
+    broker.register::<dyn ConnectionService>(descriptor(), service).map_err(|e| CliError::setup("broker", e))?;
     broker.start_all();
     let cli = Principal::Builtin("cli".into());
     let connections: ServiceRef<dyn ConnectionService> =
-        broker.get(&cli, &<dyn ConnectionService>::id()).map_err(|e| Fatal(e.to_string()))?;
+        broker.get(&cli, &<dyn ConnectionService>::id()).map_err(|e| CliError::setup("broker", e))?;
 
     // State changes go to stderr, so stdout carries only data.
     broker.subscribe("connection.state_changed", |event| {
@@ -106,35 +113,42 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, Fatal> {
 
     for target in targets {
         let source = target.source_id.clone();
-        if let Err(error) = connections.call(|s, _| s.connect(target)).map_err(|e| Fatal(e.to_string()))? {
-            return Err(Fatal(format!("{source}: {error}")));
+        if let Err(error) = connections.call(|s, _| s.connect(target)).map_err(|e| CliError::setup("broker", e))? {
+            return Err(CliError::setup(source.to_string(), error));
         }
     }
 
     let mut streams = Vec::new();
+    let wake_pending = Arc::new(AtomicBool::new(false));
     if let Command::Echo { topic, .. } = &args.command {
         let wake_tx = Mutex::new(tx.clone());
+        let pending = Arc::clone(&wake_pending);
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = wake_tx.lock().unwrap_or_else(|e| e.into_inner()).send(AppMsg::Wake);
+            // At most one Wake queued: the main loop drains all streams when it gets it.
+            if !pending.swap(true, Ordering::AcqRel) {
+                let _ = wake_tx.lock().unwrap_or_else(|e| e.into_inner()).send(AppMsg::Wake);
+            }
         });
         let sources: Vec<SourceId> =
             connections.call(|s, _| s.connections().into_iter().map(|c| c.source_id).collect()).unwrap_or_default();
         for source in sources {
             let request = TopicRequest { source, topic: topic.clone(), capacity: STREAM_CAPACITY, wake: Arc::clone(&wake) };
-            let stream = connections.call(|s, caller| s.subscribe(caller, request)).map_err(|e| Fatal(e.to_string()))?;
-            streams.push(stream.map_err(|e| Fatal(e.to_string()))?);
+            let stream = connections.call(|s, caller| s.subscribe(caller, request)).map_err(|e| CliError::setup("broker", e))?;
+            streams.push(stream.map_err(|e| CliError::setup(topic.clone(), e))?);
         }
     }
     drop(tx);
 
-    let mut main = MainLoop { broker, connections, rx, streams, printed: 0, refused, several: args.fakes.len() + args.agents.len() > 1 };
+    let several = args.fakes.len() + args.agents.len() > 1;
+    let mut main = MainLoop { broker, connections, rx, streams, wake_pending, printed: 0, refused, several };
     Ok(main.run(&args.command))
 }
 
-fn load_fake(path: &Path) -> Result<(String, FakeAgent, Script), Fatal> {
-    let text = fs::read_to_string(path).map_err(|e| Fatal(format!("{}: {e}", path.display())))?;
-    let script = Script::parse(&text).map_err(|e| Fatal(format!("{}: {e}", path.display())))?;
-    let agent = script.build(FakeAgent::new(&script.robot_id)).map_err(|e| Fatal(format!("{}: {e}", path.display())))?;
+fn load_fake(path: &Path) -> Result<(String, FakeAgent, Script), CliError> {
+    let context = path.display().to_string();
+    let text = fs::read_to_string(path).map_err(|e| CliError::io(context.clone(), &e))?;
+    let script = Script::parse(&text).map_err(|e| CliError::setup(context.clone(), e))?;
+    let agent = script.build(FakeAgent::new(&script.robot_id)).map_err(|e| CliError::setup(context, e))?;
     Ok((format!("fake:{}", path.display()), agent, script))
 }
 
@@ -143,6 +157,7 @@ struct MainLoop {
     connections: ServiceRef<dyn ConnectionService>,
     rx: Receiver<AppMsg>,
     streams: Vec<StreamHandle<Arc<MessageEnvelope>>>,
+    wake_pending: Arc<AtomicBool>,
     printed: usize,
     refused: Arc<Mutex<usize>>,
     several: bool,
@@ -159,7 +174,11 @@ impl MainLoop {
                 Ok(AppMsg::Connection(msg)) => {
                     let _ = self.connections.call(|s, _| s.handle(msg));
                 }
-                Ok(AppMsg::Wake) => self.print_messages(command),
+                Ok(AppMsg::Wake) => {
+                    // Cleared before draining: a stream that fills meanwhile wakes again.
+                    self.wake_pending.store(false, Ordering::Release);
+                    self.print_messages(command);
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return ExitCode::FAILURE,
             }

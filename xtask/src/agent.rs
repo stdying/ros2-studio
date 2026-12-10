@@ -5,8 +5,9 @@
 //!   (`ROS_DISTRO` set); `--deps` first installs the package dependencies with rosdep
 //!   (needs root, e.g. inside a ROS container).
 //! - `--container [DISTRO]` (default `jazzy`) runs the same steps in the official image
-//!   `ros:<DISTRO>-ros-base`, extended once by the rosdep dependencies of
-//!   `agent/package.xml` (the image tag carries a hash of it). The container runs as the
+//!   `ros:<DISTRO>-ros-base`, extended once by the rosdep dependencies of the colcon
+//!   packages (`agent/` and `agent/test_msgs`; the image tag carries a hash of their
+//!   package.xml files). The container runs as the
 //!   host user with the repository mounted, so nothing root-owned is left behind.
 //! - `--container [DISTRO] --arch arm64` cross compiles for arm64 on an x86_64 host. The
 //!   cross image adds `g++-aarch64-linux-gnu`, `qemu-user` and, as `/sysroot`, the file
@@ -269,16 +270,17 @@ fn native(deps: bool, grpc_key: &str) -> Result<(), Error> {
 /// Dockerfile of the build image: the official ROS image plus the dependencies of the
 /// packages. Its context is `agent/`. The official image ships a rosdep cache, used when
 /// `rosdep update` cannot reach GitHub.
-fn dockerfile(distro: &str) -> String {
-    let copies: String = PACKAGES
-        .iter()
-        .map(|(path, name)| {
-            let source = path.strip_prefix("agent").unwrap_or(path).trim_start_matches('/');
-            let source = if source.is_empty() { "package.xml".to_string() } else { format!("{source}/package.xml") };
-            format!("COPY {source} /tmp/src/{name}/package.xml\n")
-        })
-        .collect();
-    format!(
+fn dockerfile(distro: &str) -> Result<String, Error> {
+    let mut copies = String::new();
+    for (path, name) in PACKAGES {
+        // The build context is agent/: every package must be inside it.
+        let source = std::path::Path::new(path)
+            .strip_prefix("agent")
+            .map_err(|_| Error::BuildEnv("a colcon package of xtask/src/agent.rs PACKAGES is outside agent/"))?
+            .join("package.xml");
+        copies.push_str(&format!("COPY {} /tmp/src/{name}/package.xml\n", source.display()));
+    }
+    Ok(format!(
         "FROM ros:{distro}-ros-base\n\
          {copies}\
          RUN apt-get update \\\n \
@@ -286,7 +288,7 @@ fn dockerfile(distro: &str) -> String {
          || echo 'rosdep update failed: using the rosdep cache of the image') \\\n \
          && rosdep install --from-paths /tmp/src --ignore-src -y --rosdistro {distro} \\\n \
          && rm -rf /var/lib/apt/lists/* /tmp/src\n"
-    )
+    ))
 }
 
 fn image_tag(distro: &str, dockerfile: &str, package_xmls: &str) -> String {
@@ -298,9 +300,11 @@ fn image(distro: &str) -> Result<String, Error> {
     let mut text = String::new();
     for (path, _) in PACKAGES {
         let package_xml = root().join(path).join("package.xml");
-        text.push_str(&io(&package_xml, fs::read_to_string(&package_xml))?);
+        let content = io(&package_xml, fs::read_to_string(&package_xml))?;
+        // Path and length first: moving text from one file to the next changes the tag.
+        text.push_str(&format!("{path} {}\n{content}", content.len()));
     }
-    let dockerfile = dockerfile(distro);
+    let dockerfile = dockerfile(distro)?;
     let tag = image_tag(distro, &dockerfile, &text);
     let exists = Command::new("docker").args(["image", "inspect", &tag]).output().is_ok_and(|o| o.status.success());
     if exists {
@@ -507,7 +511,7 @@ mod tests {
 
     #[test]
     fn image_tag_follows_package_xml() {
-        let d = dockerfile("jazzy");
+        let d = dockerfile("jazzy").unwrap();
         assert!(d.starts_with(
             "FROM ros:jazzy-ros-base\n\
              COPY package.xml /tmp/src/ros2studio_agent/package.xml\n\

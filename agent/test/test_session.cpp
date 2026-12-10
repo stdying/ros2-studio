@@ -92,3 +92,32 @@ TEST(SessionIds, AreUnpredictableHex)
   }
   EXPECT_EQ(ids.size(), 1000u);
 }
+
+// A client that reconnects names its previous session: its slot is free at once and the
+// session is reported as ended (its streams close). Only the same client may do that.
+TEST_F(Sessions, AReconnectingClientReplacesItsPreviousSession)
+{
+  const auto a = sessions.open("client-a");
+  const auto b = sessions.open("client-b");
+  ASSERT_TRUE(a && b);
+  EXPECT_FALSE(sessions.open("client-c", *a));
+  const auto again = sessions.open("client-a", *a);
+  ASSERT_TRUE(again);
+  EXPECT_NE(*again, *a);
+  EXPECT_FALSE(sessions.touch(*a));
+  EXPECT_TRUE(sessions.touch(*b));
+  EXPECT_EQ(sessions.expire(), (std::vector<std::string>{*a}));
+  // An unknown previous session is ignored.
+  now += milliseconds(3001);
+  EXPECT_TRUE(sessions.open("client-a", "0123"));
+}
+
+TEST(SessionTags, AreShortAndStable)
+{
+  const std::string id = "0123456789abcdef0123456789abcdef";
+  const auto tag = ros2studio_agent::session_tag(id);
+  EXPECT_EQ(tag.size(), 8u);
+  EXPECT_EQ(tag, ros2studio_agent::session_tag(id));
+  EXPECT_NE(tag, ros2studio_agent::session_tag("0123456789abcdef0123456789abcdee"));
+  EXPECT_EQ(id.find(tag), std::string::npos);
+}

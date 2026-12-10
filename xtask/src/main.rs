@@ -82,7 +82,7 @@ COMMANDS:
                       directories go to target/agent/; without --container in the
                       sourced ROS environment (--deps: rosdep install first, needs root),
                       with --container in ros:DISTRO-ros-base (default jazzy) plus the
-                      rosdep dependencies of agent/package.xml, as the host user;
+                      rosdep dependencies of agent/ and agent/test_msgs, as the host user;
                       --arch arm64 cross compiles on x86_64 against the arm64 image as
                       sysroot and runs the tests under qemu-aarch64
                       (target/agent/DISTRO-arm64-cross/install)

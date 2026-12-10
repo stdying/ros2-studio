@@ -1,10 +1,13 @@
 //! ROS2 Studio CLI (spec §13.5): the same Core services as the desktop app, without Qt.
 
 mod app;
+mod error;
 mod print;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+use error::CliError;
 
 const USAGE: &str = "\
 ros2studio-cli — ROS2 Studio command line
@@ -40,9 +43,9 @@ pub(crate) struct Args {
     command: Command,
 }
 
-fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, CliError> {
     let (mut fakes, mut agents, mut token, mut command) = (Vec::new(), Vec::new(), None, None);
-    let value = |args: &mut dyn Iterator<Item = String>, flag: &str| args.next().ok_or_else(|| format!("`{flag}` needs a value"));
+    let value = |args: &mut dyn Iterator<Item = String>, flag: &'static str| args.next().ok_or(CliError::MissingValue { flag });
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--fake" => fakes.push(PathBuf::from(value(&mut args, "--fake")?)),
@@ -51,23 +54,26 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "connect" => command = Some(Command::Connect),
             "graph" => command = Some(Command::Graph),
             "echo" => {
-                let topic = args.next().filter(|t| !t.starts_with('-')).ok_or("`echo` needs a topic")?;
+                let topic = args.next().filter(|t| !t.starts_with('-')).ok_or(CliError::MissingTopic)?;
                 let (mut json, mut count) = (false, None);
                 while let Some(option) = args.next() {
                     match option.as_str() {
                         "--json" => json = true,
-                        "--count" => count = Some(value(&mut args, "--count")?.parse().map_err(|_| "`--count` needs a number")?),
-                        other => return Err(format!("unknown option `{other}` for `echo`")),
+                        "--count" => {
+                            let text = value(&mut args, "--count")?;
+                            count = Some(text.parse().map_err(|_| CliError::InvalidCount { value: text })?);
+                        }
+                        other => return Err(CliError::UnknownOption { command: "echo", option: other.to_owned() }),
                     }
                 }
                 command = Some(Command::Echo { topic, json, count });
             }
-            other => return Err(format!("unknown argument `{other}`")),
+            other => return Err(CliError::UnknownArgument(other.to_owned())),
         }
     }
-    let command = command.ok_or("no command given")?;
+    let command = command.ok_or(CliError::NoCommand)?;
     if fakes.is_empty() && agents.is_empty() {
-        return Err("no connection given (`--fake` or `--agent`)".into());
+        return Err(CliError::NoConnection);
     }
     Ok(Args { fakes, agents, token, command })
 }
@@ -85,16 +91,13 @@ fn main() -> ExitCode {
         }
         _ => {}
     }
-    let args = match parse(args) {
-        Ok(args) => args,
-        Err(error) => {
-            eprintln!("error: {error}\n\n{USAGE}");
-            return ExitCode::from(2);
-        }
-    };
-    match app::run(args) {
+    match parse(args).and_then(app::run) {
         Ok(code) => code,
-        Err(app::Fatal(error)) => {
+        Err(error) if error.is_usage() => {
+            eprintln!("error: {error}\n\n{USAGE}");
+            ExitCode::from(2)
+        }
+        Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE
         }
@@ -106,7 +109,10 @@ mod tests {
     use super::*;
 
     fn args(line: &str) -> Result<Args, String> {
-        parse(line.split_whitespace().map(str::to_owned))
+        parse(line.split_whitespace().map(str::to_owned)).map_err(|e| {
+            assert!(e.is_usage());
+            e.to_string()
+        })
     }
 
     #[test]
@@ -117,7 +123,9 @@ mod tests {
         assert!(matches!(args("--agent 10.0.0.5:7600 --token t graph").unwrap().command, Command::Graph));
         assert_eq!(args("connect").err().unwrap(), "no connection given (`--fake` or `--agent`)");
         assert_eq!(args("--fake a.json echo").err().unwrap(), "`echo` needs a topic");
-        assert_eq!(args("--fake a.json echo /x --count x").err().unwrap(), "`--count` needs a number");
+        assert_eq!(args("--fake a.json echo /x --count x").err().unwrap(), "`--count` needs a number, not `x`");
+        assert_eq!(args("--fake a.json echo /x --fast").err().unwrap(), "unknown option `--fast` for `echo`");
+        assert_eq!(args("--fake").err().unwrap(), "`--fake` needs a value");
         assert_eq!(args("--fake a.json").err().unwrap(), "no command given");
     }
 }

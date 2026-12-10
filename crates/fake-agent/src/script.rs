@@ -25,8 +25,12 @@
 //!
 //! `types` holds full definition texts (dependencies appended as in MCAP / rosbag2).
 //! Messages are in the `cdr::json` form; left-out fields keep their defaults. Topics
-//! cycle through their messages. `events` happen once, `after_ms` from the start.
+//! cycle through their messages at `rate_hz` (0: not at all; otherwise 0.001 to 100000).
+//! `events` happen once, `after_ms` from the start, also while the Agent is offline; it is
+//! online again when the last `offline` window that covers the moment has passed.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -75,7 +79,8 @@ pub struct TopicScript {
     pub type_name: String,
     #[serde(default)]
     pub publishers: Vec<String>,
-    /// Messages per second; 0 publishes nothing.
+    /// Messages per second; 0 publishes nothing. Otherwise within [`MIN_RATE_HZ`],
+    /// [`MAX_RATE_HZ`].
     #[serde(default)]
     pub rate_hz: f64,
     #[serde(default)]
@@ -121,6 +126,10 @@ pub enum Action {
     },
 }
 
+/// Rates a topic of a script may publish at (besides 0).
+pub const MIN_RATE_HZ: f64 = 0.001;
+pub const MAX_RATE_HZ: f64 = 100_000.0;
+
 impl Script {
     pub fn parse(text: &str) -> Result<Script, FakeError> {
         serde_json::from_str(text).map_err(|e| FakeError::Script(e.to_string()))
@@ -143,6 +152,12 @@ impl Script {
             agent.add_node(node);
         }
         for topic in &self.topics {
+            if !(topic.rate_hz == 0.0 || (MIN_RATE_HZ..=MAX_RATE_HZ).contains(&topic.rate_hz)) {
+                return Err(FakeError::Script(format!(
+                    "topic `{}`: rate_hz {} is neither 0 nor within {MIN_RATE_HZ}..={MAX_RATE_HZ}",
+                    topic.name, topic.rate_hz
+                )));
+            }
             let publishers: Vec<&str> = topic.publishers.iter().map(String::as_str).collect();
             agent.add_topic(&topic.name, &topic.type_name, &publishers)?;
             if topic.denied {
@@ -158,10 +173,13 @@ impl Script {
 
     /// Runs the script's timeline on `runtime`: topics publish at their rates, events
     /// happen at their times. Stops when the returned handle is aborted or the runtime
-    /// shuts down.
+    /// shuts down. The script must have been [`build`](Self::build)-able (rates checked).
     pub fn run(&self, agent: &FakeAgent, runtime: &tokio::runtime::Handle) -> Result<Vec<tokio::task::JoinHandle<()>>, FakeError> {
         let mut tasks = Vec::new();
         for topic in self.topics.iter().filter(|t| t.rate_hz > 0.0 && !t.messages.is_empty()) {
+            if !(MIN_RATE_HZ..=MAX_RATE_HZ).contains(&topic.rate_hz) {
+                return Err(FakeError::Script(format!("topic `{}`: rate_hz {} is out of range", topic.name, topic.rate_hz)));
+            }
             let messages: Vec<Bytes> = topic.messages.iter().map(|m| agent.encode_json(&topic.name, m)).collect::<Result<_, _>>()?;
             let (agent, name, period) = (agent.clone(), topic.name.clone(), Duration::from_secs_f64(1.0 / topic.rate_hz));
             tasks.push(runtime.spawn(async move {
@@ -178,22 +196,31 @@ impl Script {
         let agent = agent.clone();
         tasks.push(runtime.spawn(async move {
             let start = tokio::time::Instant::now();
+            let offline = Arc::new(AtomicUsize::new(0));
             for event in events {
                 tokio::time::sleep_until(start + Duration::from_millis(event.after_ms)).await;
-                apply(&agent, &script, &event.action).await;
+                apply(&agent, &script, &event.action, &offline);
             }
         }));
         Ok(tasks)
     }
 }
 
-async fn apply(agent: &FakeAgent, script: &Script, action: &Action) {
+/// Carries out one event without waiting: an `offline` window ends in a task of its own,
+/// so later events keep their times. `offline` counts the windows still open.
+fn apply(agent: &FakeAgent, script: &Script, action: &Action, offline: &Arc<AtomicUsize>) {
     match action {
         Action::DropConnections => agent.drop_connections(),
         Action::Offline { for_ms } => {
+            offline.fetch_add(1, Ordering::SeqCst);
             agent.set_online(false);
-            tokio::time::sleep(Duration::from_millis(*for_ms)).await;
-            agent.set_online(true);
+            let (agent, offline, duration) = (agent.clone(), Arc::clone(offline), Duration::from_millis(*for_ms));
+            tokio::spawn(async move {
+                tokio::time::sleep(duration).await;
+                if offline.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    agent.set_online(true);
+                }
+            });
         }
         Action::ExpireGraph => agent.expire_graph_cursor(),
         Action::BadCdr { topic } => {

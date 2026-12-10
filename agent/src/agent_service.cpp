@@ -201,24 +201,41 @@ void AgentService::close_session(const std::string & session_id)
   subscriptions_.close_session(session_id, unknown_session());
 }
 
+namespace
+{
+
+grpc::Status shutting_down()
+{
+  return error_status(
+    grpc::StatusCode::UNAVAILABLE, v1::ERROR_CODE_UNAVAILABLE, "the Agent is shutting down");
+}
+
+}  // namespace
+
 void AgentService::close_streams()
 {
-  const auto status = error_status(
-    grpc::StatusCode::UNAVAILABLE, v1::ERROR_CODE_UNAVAILABLE, "the Agent is shutting down");
-  graph_watches_.close_all(status);
-  subscriptions_.close_all(status);
+  shutting_down_ = true;
+  graph_watches_.close_all(shutting_down());
+  subscriptions_.close_all(shutting_down());
 }
 
 void AgentService::end_if_session_gone(const std::string & session_id, StreamLink & link)
 {
-  // The stream is registered by now. A session that ended after this check is closed by
-  // close_session(), which finds the stream; one that ended before it is caught here.
-  if (sessions_.touch(session_id)) {
+  // The stream is registered by now. A session that ended (or a shutdown that began) after
+  // this check is closed by close_session() (close_streams()), which finds the stream; one
+  // before it is caught here.
+  std::optional<grpc::Status> status;
+  if (shutting_down_) {
+    status = shutting_down();
+  } else if (!sessions_.touch(session_id)) {
+    status = unknown_session();
+  }
+  if (!status) {
     return;
   }
   std::lock_guard<std::mutex> lock(link.mutex);
   if (link.stream != nullptr) {
-    link.stream->close_locked(unknown_session());
+    link.stream->close_locked(*status);
   }
 }
 
@@ -228,8 +245,8 @@ grpc::Status AgentService::check_session(const v1::RequestHeader & header)
     return grpc::Status::OK;
   }
   RCLCPP_DEBUG(
-    logger_, "[%s] unknown session `%s`", header.correlation_id().c_str(),
-    header.session_id().c_str());
+    logger_, "[%s] unknown session %s", header.correlation_id().c_str(),
+    session_tag(header.session_id()).c_str());
   return unknown_session();
 }
 
@@ -261,7 +278,7 @@ grpc::Status AgentService::hello(
       " is not compatible with " + agent_version);
   }
 
-  const auto session_id = sessions_.open(request.client_id());
+  const auto session_id = sessions_.open(request.client_id(), request.previous_session_id());
   if (!session_id) {
     RCLCPP_WARN(
       logger_, "[%s] rejected client `%s`: %u sessions are open", correlation_id.c_str(),
@@ -293,7 +310,7 @@ grpc::Status AgentService::hello(
 
   RCLCPP_INFO(
     logger_, "[%s] session %s opened for client `%s` (protocol %s)", correlation_id.c_str(),
-    session_id->c_str(), request.client_id().c_str(),
+    session_tag(*session_id).c_str(), request.client_id().c_str(),
     version_text(client.major(), client.minor()).c_str());
   return grpc::Status::OK;
 }

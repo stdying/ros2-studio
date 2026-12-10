@@ -26,6 +26,10 @@ message HelloRequest {
   string client_id = 3;
   // Access token; empty when the Agent listens on loopback without tokens. Never logged.
   string token = 4;
+  // The session this client had before, when it reconnects: the Agent ends it at once (if it
+  // belongs to the same `client_id`) instead of keeping its slot and streams until it
+  // expires. Empty for a first Hello.
+  string previous_session_id = 5;
 }
 
 enum Access {

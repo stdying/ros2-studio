@@ -296,3 +296,23 @@ fn default_values_follow_the_definition() {
     assert!(matches!(DecodedValue::default_of(&byte_seq), DecodedValue::Primitives(p) if p.is_empty()));
     assert_eq!(DecodedValue::default_of(&byte_seq.element_type()), UInt(0));
 }
+
+/// A hand-built type whose array default does not fit its element type: zeros, no panic.
+#[test]
+fn mismatched_hand_built_defaults_become_zero() {
+    use crate::msgdef::{Array, DefaultValue, ElementType, Field, FieldType, MessageType, Primitive, TypeName, Value};
+    let t = Arc::new(MessageType {
+        name: TypeName::parse("pkg/T").unwrap(),
+        fields: vec![Field {
+            name: "data".into(),
+            ty: FieldType { element: ElementType::Primitive(Primitive::UInt8), array: Some(Array::Fixed(3)) },
+            default: Some(DefaultValue::Array(vec![Value::UInt(1), Value::String("x".into()), Value::Int(-1)])),
+        }],
+        constants: vec![],
+    });
+    let m = DecodedMessage::default_of(&t);
+    match &m.fields()[0] {
+        DecodedValue::Primitives(p) => assert_eq!(p.bytes().as_ref(), [1, 0, 0]),
+        other => panic!("not sliced: {other:?}"),
+    }
+}

@@ -21,8 +21,9 @@ use std::fmt;
 pub use agent::{Call, FakeAgent};
 use ros2studio_domain::cdr::json::JsonError;
 use ros2studio_domain::cdr::EncodeError;
+use ros2studio_domain::error::{CodedError, ErrorCode};
 use ros2studio_domain::msgdef::DefinitionError;
-pub use script::{Action, ClockSkew, EventScript, Script, TopicScript};
+pub use script::{Action, ClockSkew, EventScript, Script, TopicScript, MAX_RATE_HZ, MIN_RATE_HZ};
 
 /// A script or control call the fake Agent cannot carry out.
 #[derive(Clone, PartialEq, Debug)]
@@ -49,3 +50,20 @@ impl fmt::Display for FakeError {
 }
 
 impl std::error::Error for FakeError {}
+
+impl CodedError for FakeError {
+    fn code(&self) -> ErrorCode {
+        match self {
+            FakeError::Script(_) => ErrorCode::InvalidArgument,
+            FakeError::UnknownType(_) | FakeError::UnknownTopic(_) => ErrorCode::NotFound,
+            FakeError::Definition(e) => e.code(),
+            FakeError::Json(e) => e.code(),
+            FakeError::Encode(e) => e.code(),
+        }
+    }
+
+    /// Scripts and control calls fail the same way when repeated.
+    fn retryable(&self) -> bool {
+        false
+    }
+}

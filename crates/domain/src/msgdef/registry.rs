@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use super::error::{DefinitionError, SyntaxError};
 use super::parse::{is_separator, parse_message, split_segments, Line, ParsedElement, ParsedMessage};
-use super::types::{ElementType, Field, FieldType, MessageType, ServiceType, TypeName};
-use super::MAX_DEPTH;
+use super::types::{Array, ElementType, Field, FieldType, MessageType, ServiceType, TypeName};
+use super::{MAX_DEFAULT_BYTES, MAX_DEFAULT_VALUES, MAX_DEPTH, MAX_TEXT_BYTES, MAX_TYPES};
 
 /// Resolved message and service types, e.g. those of one data source (spec §8.1 Schema
 /// Registry).
@@ -15,6 +15,13 @@ use super::MAX_DEPTH;
 /// that are already registered. Registering never changes a known type: a text that
 /// defines one differently fails with [`DefinitionError::Conflict`], and a failed
 /// registration leaves the registry unchanged.
+///
+/// Inputs may be hostile (a remote Agent, a file): texts are at most
+/// [`MAX_TEXT_BYTES`](super::MAX_TEXT_BYTES), types nest at most
+/// [`MAX_DEPTH`](super::MAX_DEPTH) levels, their default messages stay within
+/// [`MAX_DEFAULT_VALUES`](super::MAX_DEFAULT_VALUES) values and
+/// [`MAX_DEFAULT_BYTES`](super::MAX_DEFAULT_BYTES) bytes, and a registry holds at most
+/// [`MAX_TYPES`](super::MAX_TYPES) types.
 #[derive(Clone, Default, Debug)]
 pub struct TypeRegistry {
     messages: HashMap<TypeName, Arc<MessageType>>,
@@ -30,6 +37,7 @@ impl TypeRegistry {
     /// then each dependency after a `====` line and a `MSG: package/Type` header).
     pub fn add_message(&mut self, type_name: &str, text: &str) -> Result<Arc<MessageType>, DefinitionError> {
         let root = parse_type_name(type_name)?;
+        check_text(text)?;
         let mut segments = split_segments(text)?;
         let root_segment = segments.remove(0);
         let mut parsed = parse_dependencies(segments)?;
@@ -38,6 +46,7 @@ impl TypeRegistry {
         let mut resolver = Resolver::new(parsed, &self.messages);
         let message = resolver.resolve(&root, root_segment.line, 0)?;
         let new = resolver.finish()?;
+        self.check_room(&new)?;
         self.messages.extend(new);
         Ok(message)
     }
@@ -47,6 +56,7 @@ impl TypeRegistry {
     /// request and response are also registered as `Name_Request` and `Name_Response`.
     pub fn add_service(&mut self, type_name: &str, text: &str) -> Result<Arc<ServiceType>, DefinitionError> {
         let name = parse_type_name(type_name)?;
+        check_text(text)?;
         let mut segments = split_segments(text)?;
         let root_segment = segments.remove(0);
         let (request_lines, response_lines) = split_service(&root_segment.lines)?;
@@ -61,16 +71,26 @@ impl TypeRegistry {
         let request = resolver.resolve(&request_name, root_segment.line, 0)?;
         let response = resolver.resolve(&response_name, response_line, 0)?;
         let new = resolver.finish()?;
+        self.check_room(&new)?;
         let service = Arc::new(ServiceType { name: name.clone(), request, response });
         if let Some(existing) = self.services.get(&name) {
             if **existing != *service {
                 return Err(DefinitionError::Conflict { line: root_segment.line, type_name: name });
             }
+            // The text may still bring types that are new.
+            self.messages.extend(new);
             return Ok(Arc::clone(existing));
         }
         self.messages.extend(new);
         self.services.insert(name, Arc::clone(&service));
         Ok(service)
+    }
+
+    fn check_room(&self, new: &HashMap<TypeName, Arc<MessageType>>) -> Result<(), DefinitionError> {
+        if self.messages.len() + new.len() > MAX_TYPES {
+            return Err(DefinitionError::RegistryFull);
+        }
+        Ok(())
     }
 
     /// A message type by name (`pkg/Type` or `pkg/msg/Type`).
@@ -90,6 +110,13 @@ impl TypeRegistry {
     pub fn services(&self) -> impl Iterator<Item = &Arc<ServiceType>> {
         self.services.values()
     }
+}
+
+fn check_text(text: &str) -> Result<(), DefinitionError> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(DefinitionError::TextTooLong { len: text.len() });
+    }
+    Ok(())
 }
 
 fn parse_type_name(name: &str) -> Result<TypeName, DefinitionError> {
@@ -128,25 +155,90 @@ fn insert(parsed: &mut HashMap<TypeName, ParsedMessage>, message: ParsedMessage)
     Ok(())
 }
 
+/// What the default message of a type amounts to.
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    /// Nesting below the type (0: no message fields).
+    height: usize,
+    /// Expanded values (messages, strings, scalars, array elements; a primitive array counts
+    /// once).
+    values: u64,
+    /// Bytes of primitive data.
+    bytes: u64,
+}
+
 /// Turns parsed definitions into resolved types, falling back to already registered types
 /// for names the text does not define.
 struct Resolver<'r> {
     parsed: HashMap<TypeName, ParsedMessage>,
     known: &'r HashMap<TypeName, Arc<MessageType>>,
     resolved: HashMap<TypeName, Arc<MessageType>>,
+    /// The shape of each resolved or known type seen so far. A type reused at `depth` must
+    /// fit `depth + height <= MAX_DEPTH`, or reusing types resolved near the root would build
+    /// trees of any depth.
+    shapes: HashMap<TypeName, Shape>,
     /// Types being resolved, outermost first (cycle detection).
     stack: Vec<TypeName>,
 }
 
 impl<'r> Resolver<'r> {
     fn new(parsed: HashMap<TypeName, ParsedMessage>, known: &'r HashMap<TypeName, Arc<MessageType>>) -> Resolver<'r> {
-        Resolver { parsed, known, resolved: HashMap::new(), stack: Vec::new() }
+        Resolver { parsed, known, resolved: HashMap::new(), shapes: HashMap::new(), stack: Vec::new() }
+    }
+
+    /// The shape of `message`, computed once per name. Registered types are bounded by
+    /// MAX_DEPTH, so the recursion is too.
+    fn shape(&mut self, message: &MessageType) -> Shape {
+        if let Some(&shape) = self.shapes.get(&message.name) {
+            return shape;
+        }
+        let mut shape = Shape { height: 0, values: 1, bytes: 0 };
+        for field in &message.fields {
+            let count = match field.ty.array {
+                None => 1,
+                Some(Array::Fixed(n)) => u64::from(n),
+                Some(Array::Bounded(_) | Array::Unbounded) => 0,
+            };
+            let (values, bytes) = match &field.ty.element {
+                ElementType::Message(nested) => {
+                    let nested = self.shape(nested);
+                    shape.height = shape.height.max(1 + nested.height);
+                    (nested.values, nested.bytes)
+                }
+                ElementType::Primitive(p) => (1, p.size() as u64),
+                ElementType::String { .. } => (1, 0),
+            };
+            // A primitive array is one value holding its bytes; other arrays hold values.
+            let values = match (field.ty.array, &field.ty.element) {
+                (None, _) => values,
+                (Some(_), ElementType::Primitive(_)) => 1,
+                (Some(_), _) => count.saturating_mul(values).saturating_add(1),
+            };
+            shape.values = shape.values.saturating_add(values);
+            shape.bytes = shape.bytes.saturating_add(count.saturating_mul(bytes));
+        }
+        self.shapes.insert(message.name.clone(), shape);
+        shape
+    }
+
+    /// `message`, reused at `depth`, if its subtree still fits under MAX_DEPTH.
+    fn reuse(
+        &mut self,
+        message: &Arc<MessageType>,
+        name: &TypeName,
+        line: usize,
+        depth: usize,
+    ) -> Result<Arc<MessageType>, DefinitionError> {
+        if depth + self.shape(message).height > MAX_DEPTH {
+            return Err(DefinitionError::TooDeep { line, type_name: name.clone() });
+        }
+        Ok(Arc::clone(message))
     }
 
     /// Resolves `name`, referenced at `line`, `depth` levels below a root.
     fn resolve(&mut self, name: &TypeName, line: usize, depth: usize) -> Result<Arc<MessageType>, DefinitionError> {
-        if let Some(message) = self.resolved.get(name) {
-            return Ok(Arc::clone(message));
+        if let Some(message) = self.resolved.get(name).cloned() {
+            return self.reuse(&message, name, line, depth);
         }
         if self.stack.contains(name) {
             return Err(DefinitionError::Recursive { line, type_name: name.clone() });
@@ -156,7 +248,7 @@ impl<'r> Resolver<'r> {
         }
         let Some(parsed) = self.parsed.remove(name) else {
             return match self.known.get(name) {
-                Some(message) => Ok(Arc::clone(message)),
+                Some(message) => self.reuse(message, name, line, depth),
                 None => Err(DefinitionError::MissingType { line, type_name: name.to_string() }),
             };
         };
@@ -174,6 +266,10 @@ impl<'r> Resolver<'r> {
         self.stack.pop();
 
         let message = Arc::new(MessageType { name: parsed.name, fields, constants: parsed.constants });
+        let shape = self.shape(&message);
+        if shape.values > MAX_DEFAULT_VALUES || shape.bytes > MAX_DEFAULT_BYTES {
+            return Err(DefinitionError::TooLarge { line: parsed.line, type_name: name.clone() });
+        }
         let message = match self.known.get(name) {
             // Share the known instance so equal types stay one allocation.
             Some(known) if **known == *message => Arc::clone(known),
@@ -201,7 +297,7 @@ impl<'r> Resolver<'r> {
 mod tests {
     use super::*;
     use crate::error::CodedError;
-    use crate::msgdef::types::{Array, Primitive};
+    use crate::msgdef::types::Primitive;
 
     const DELIMITER: &str = "================================================================================";
 
@@ -418,6 +514,82 @@ mod tests {
         assert!(TypeRegistry::new().add_message("pkg/T", &chain(MAX_DEPTH)).is_ok());
         let err = error("pkg/T", &chain(MAX_DEPTH + 1));
         assert!(matches!(&err, DefinitionError::TooDeep { type_name, .. } if type_name.name() == format!("L{MAX_DEPTH}")), "{err:?}");
+    }
+
+    /// Types resolved near the root, reused deep down, still count with their whole
+    /// subtree: `A0..A{n}` hangs below the root and again below the chain `B1..B{n}`.
+    #[test]
+    fn reused_types_count_towards_the_depth() {
+        let n = MAX_DEPTH - 1;
+        let mut deps: Vec<(String, String)> =
+            (0..=n).map(|i| (format!("pkg/A{i}"), if i < n { format!("A{} next", i + 1) } else { "int32 x".to_owned() })).collect();
+        deps.extend((1..=n).map(|i| (format!("pkg/B{i}"), if i < n { format!("B{} next", i + 1) } else { "A0 a".to_owned() })));
+        let deps: Vec<(&str, &str)> = deps.iter().map(|(n, d)| (n.as_str(), d.as_str())).collect();
+        let err = error("pkg/T", &full_text("A0 a\nB1 b", &deps));
+        assert!(matches!(&err, DefinitionError::TooDeep { .. }), "{err:?}");
+
+        // The same across registrations: a deep known type below a deep new chain.
+        let mut registry = TypeRegistry::new();
+        registry.add_message("pkg/Deep", &chain(MAX_DEPTH - 1)).unwrap();
+        let deps: Vec<(String, String)> =
+            (0..4).map(|i| (format!("pkg/C{i}"), if i < 3 { format!("C{} next", i + 1) } else { "Deep d".to_owned() })).collect();
+        let deps: Vec<(&str, &str)> = deps.iter().map(|(n, d)| (n.as_str(), d.as_str())).collect();
+        let err = registry.add_message("pkg/Holder", &full_text("C0 c", &deps)).unwrap_err();
+        assert!(matches!(&err, DefinitionError::TooDeep { .. }), "{err:?}");
+        // Shallow reuse is fine.
+        assert!(registry.add_message("pkg/Shallow", "Deep d").is_ok());
+    }
+
+    #[test]
+    fn huge_fixed_arrays_are_refused() {
+        let err = error("pkg/T", "uint8[4294967295] data");
+        assert!(matches!(&err, DefinitionError::TooLarge { line: 1, .. }), "{err:?}");
+        // Arrays of messages multiply.
+        let err = error("pkg/T", &full_text("Inner[100000] a", &[("pkg/Inner", "float64[100000] v")]));
+        assert!(matches!(&err, DefinitionError::TooLarge { .. }), "{err:?}");
+        let err = error("pkg/T", &full_text("Inner[3000] a", &[("pkg/Inner", "string[1000] v")]));
+        assert!(matches!(&err, DefinitionError::TooLarge { .. }), "{err:?}");
+        // Real sizes are fine: a 1 MiB buffer, covariances, unbounded arrays.
+        assert!(TypeRegistry::new().add_message("pkg/T", "uint8[1048576] buffer\nfloat64[36] covariance\nfloat64[] data").is_ok());
+    }
+
+    #[test]
+    fn texts_and_registries_are_bounded() {
+        let text = format!("int32 a\n#{}", "x".repeat(MAX_TEXT_BYTES));
+        assert!(matches!(error("pkg/T", &text), DefinitionError::TextTooLong { .. }));
+        let mut registry = TypeRegistry::new();
+        for i in 0..MAX_TYPES {
+            registry.add_message(&format!("pkg/T{i}"), "int32 a").unwrap();
+        }
+        let err = registry.add_message("pkg/Last", "int32 a").unwrap_err();
+        assert_eq!(err, DefinitionError::RegistryFull);
+        assert_eq!(err.code(), crate::error::ErrorCode::ResourceExhausted);
+        // Known types can be registered again.
+        assert!(registry.add_message("pkg/T0", "int32 a").is_ok());
+    }
+
+    #[test]
+    fn nan_defaults_register_again() {
+        let mut registry = TypeRegistry::new();
+        registry.add_message("pkg/A", "float64 x nan\nfloat32 Y=nan").unwrap();
+        registry.add_message("pkg/A", "float64 x nan\nfloat32 Y=nan").unwrap();
+        registry.add_message("pkg/B", &full_text("A a", &[("pkg/A", "float64 x nan\nfloat32 Y=nan")])).unwrap();
+    }
+
+    #[test]
+    fn string_bounds_count_bytes_and_utf16_units() {
+        assert_eq!(syntax_line("pkg/T", "string<=3 s \"äö\""), (1, SyntaxError::StringTooLong { bound: 3, len: 4 }));
+        assert!(TypeRegistry::new().add_message("pkg/T", "string<=4 s \"äö\"").is_ok());
+        assert_eq!(syntax_line("pkg/T", "wstring<=1 W=\"😀\""), (1, SyntaxError::StringTooLong { bound: 1, len: 2 }));
+        assert!(TypeRegistry::new().add_message("pkg/T", "wstring<=2 W=\"😀\"").is_ok());
+    }
+
+    #[test]
+    fn a_repeated_service_still_brings_new_types() {
+        let mut registry = TypeRegistry::new();
+        registry.add_service("pkg/S", "int32 a\n---\nint32 b").unwrap();
+        registry.add_service("pkg/S", &full_text("int32 a\n---\nint32 b", &[("pkg/Extra", "int32 x")])).unwrap();
+        assert!(registry.message("pkg/Extra").is_some());
     }
 
     #[test]

@@ -80,10 +80,14 @@ Agent::Agent(const rclcpp::NodeOptions & options)
   graph_monitor_ = std::make_unique<GraphMonitor>(
     node_, *graph_, std::chrono::milliseconds(config_.graph_poll_interval_ms));
 
+  // Checked four times per interval: a session ends at most a quarter interval after its
+  // three intervals without a heartbeat.
   expiry_timer_ = node_->create_wall_timer(
-    interval, [this]() {
+    interval / 4, [this]() {
       for (const auto & id : sessions_->expire()) {
-        RCLCPP_INFO(node_->get_logger(), "session %s expired (no heartbeat)", id.c_str());
+        RCLCPP_INFO(
+          node_->get_logger(), "session %s ended (no heartbeat, or replaced)",
+          session_tag(id).c_str());
         service_->close_session(id);
       }
     });

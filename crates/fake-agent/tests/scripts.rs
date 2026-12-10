@@ -33,3 +33,49 @@ fn script_errors() {
     assert!(matches!(err, FakeError::Json(_)), "{err}");
     assert_eq!(err.to_string(), "invalid message: `data` is not a `string` value");
 }
+
+#[test]
+fn rates_out_of_range_are_refused() {
+    use ros2studio_domain::error::{CodedError, ErrorCode};
+    for rate in ["1e-30", "1e10", "-1"] {
+        let script = Script::parse(&format!(
+            r#"{{"robot_id": "r", "types": {{"std_msgs/msg/String": "string data"}},
+                "topics": [{{"name": "/t", "type": "std_msgs/msg/String", "rate_hz": {rate}, "messages": [{{"data": "x"}}]}}]}}"#
+        ))
+        .unwrap();
+        let err = script.build(FakeAgent::new("r")).err().unwrap();
+        assert!(matches!(err, FakeError::Script(_)), "{rate}: {err}");
+        assert_eq!(err.code(), ErrorCode::InvalidArgument);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        // `run` publishes nothing at a negative rate, and refuses the others.
+        assert_eq!(script.run(&FakeAgent::new("r"), runtime.handle()).is_err(), rate != "-1", "{rate}");
+    }
+}
+
+/// Events keep their times while the Agent is offline; overlapping windows end with the
+/// last of them.
+#[test]
+fn events_during_an_offline_window_keep_their_times() {
+    let script = Script::parse(
+        r#"{"robot_id": "r", "events": [
+            {"after_ms": 1000, "action": "offline", "for_ms": 2000},
+            {"after_ms": 1500, "action": "offline", "for_ms": 500},
+            {"after_ms": 1600, "action": "add_node", "name": "/during"}
+        ]}"#,
+    )
+    .unwrap();
+    let agent = script.build(FakeAgent::new("r")).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
+    script.run(&agent, runtime.handle()).unwrap();
+    runtime.block_on(async {
+        tokio::time::sleep(std::time::Duration::from_millis(1700)).await;
+        assert!(!agent.is_online());
+        // The second window has passed, the first has not.
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(!agent.is_online());
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        assert!(agent.is_online());
+    });
+    let graph = runtime.block_on(ros2studio_application::port::RosLink::get_graph(&agent)).unwrap();
+    assert!(graph.nodes.iter().any(|n| n.name == "/during"));
+}

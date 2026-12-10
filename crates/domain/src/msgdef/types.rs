@@ -131,7 +131,8 @@ impl Primitive {
 #[derive(Clone, PartialEq, Debug)]
 pub enum ElementType {
     Primitive(Primitive),
-    /// `string` / `wstring`, optionally bounded (`string<=10`, in characters).
+    /// `string` / `wstring`, optionally bounded (`string<=10`): in bytes of UTF-8 for
+    /// `string`, in UTF-16 code units for `wstring`, as CDR encodes them.
     String {
         wide: bool,
         bound: Option<u32>,
@@ -201,7 +202,10 @@ impl fmt::Display for FieldType {
 }
 
 /// A constant or default value.
-#[derive(Clone, PartialEq, Debug)]
+///
+/// Floats compare by bit pattern, so a definition with a `nan` default equals itself (and
+/// `0.0` differs from `-0.0`, as the texts do).
+#[derive(Clone, Debug)]
 pub enum Value {
     Bool(bool),
     /// Signed integers.
@@ -210,6 +214,19 @@ pub enum Value {
     UInt(u64),
     Float(f64),
     String(String),
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::UInt(a), Value::UInt(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
+            (Value::String(a), Value::String(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// The default value of a field.

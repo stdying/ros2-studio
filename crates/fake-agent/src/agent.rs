@@ -149,6 +149,10 @@ impl FakeAgent {
         }
     }
 
+    pub fn is_online(&self) -> bool {
+        self.state().online
+    }
+
     /// The connection breaks (the Agent restarts, the network drops): open streams end
     /// with `UNAVAILABLE`; the Agent stays online.
     pub fn drop_connections(&self) {

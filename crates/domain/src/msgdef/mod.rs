@@ -22,3 +22,17 @@ pub use types::{Array, Constant, DefaultValue, ElementType, Field, FieldType, Me
 /// Maximum nesting of message types below a root. Real ROS types nest well under 20
 /// levels; the limit protects against hostile definition texts.
 pub const MAX_DEPTH: usize = 64;
+
+/// Largest definition text accepted, in bytes (the Agent sends at most 1 MiB).
+pub const MAX_TEXT_BYTES: usize = 4 << 20;
+
+/// Most message types one [`TypeRegistry`] holds.
+pub const MAX_TYPES: usize = 16_384;
+
+/// Most values the default message of one type may consist of: fixed-size arrays multiply
+/// (`Inner[1000]` of `float64[9]` ...). As many as one decoded message may hold
+/// (`DecodeLimits::max_values`); a larger type could be neither decoded nor built.
+pub const MAX_DEFAULT_VALUES: u64 = 1 << 21;
+
+/// Most bytes of primitive data in the default message of one type (`uint8[N]` ...).
+pub const MAX_DEFAULT_BYTES: u64 = 256 << 20;

@@ -26,7 +26,8 @@ impl DecodedMessage {
     /// A message of type `ty` with every field at its default: the default of the
     /// definition if it has one (`float64 w 1.0`), otherwise zero, `false`, empty strings and
     /// sequences, and fixed arrays of defaults. This is what rosidl-generated code
-    /// constructs.
+    /// constructs. Types from a [`TypeRegistry`](crate::msgdef::TypeRegistry) bound its size
+    /// (`MAX_DEFAULT_VALUES`, `MAX_DEFAULT_BYTES`).
     pub fn default_of(ty: &Arc<MessageType>) -> DecodedMessage {
         DecodedMessage::new(Arc::clone(ty), default_fields(ty))
     }
@@ -106,15 +107,18 @@ fn from_definition(element: &ElementType, value: &Value) -> DecodedValue {
 }
 
 /// A primitive array in the form the decoder produces it: sliced (little-endian bytes) if
-/// byte-like or longer than [`SLICE_THRESHOLD`], otherwise expanded. `values` must be
-/// valid for `primitive`.
+/// byte-like or longer than [`SLICE_THRESHOLD`], otherwise expanded. A value that does not
+/// fit `primitive` (only in a hand-built type; parsed defaults always fit) becomes zero.
 fn primitive_array(primitive: Primitive, values: Vec<DecodedValue>) -> DecodedValue {
     if !is_byte_like(primitive) && values.len() <= SLICE_THRESHOLD {
         return DecodedValue::Array(values);
     }
     let mut data = Vec::with_capacity(values.len() * primitive.size());
     for value in &values {
-        super::encode::put_primitive(&mut data, primitive, value).expect("default values fit their type");
+        if super::encode::put_primitive(&mut data, primitive, value).is_err() {
+            // Nothing was written; zero bytes are zero / false for every primitive.
+            data.resize(data.len() + primitive.size(), 0);
+        }
     }
     DecodedValue::Primitives(PrimitiveArray::new(primitive, false, Bytes::from(data)))
 }

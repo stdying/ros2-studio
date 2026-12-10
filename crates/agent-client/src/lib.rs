@@ -22,6 +22,7 @@ mod tests {
             protocol_version: Some(proto::ProtocolVersion { major: 1, minor: 0 }),
             client_id: "studio-test".into(),
             token: String::new(),
+            previous_session_id: "0123".into(),
         };
         let bytes = hello.encode_to_vec();
         assert_eq!(proto::HelloRequest::decode(bytes.as_slice()).expect("decode"), hello);

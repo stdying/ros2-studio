@@ -5,6 +5,7 @@
 
 #include <grpcpp/grpcpp.h>
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -107,6 +108,8 @@ private:
   TypeDefinitions & types_;
   StreamRegistry graph_watches_;
   StreamRegistry subscriptions_;
+  /// Set by close_streams(): streams that start later end at once.
+  std::atomic<bool> shutting_down_{false};
   std::mutex queues_mutex_;
   std::map<std::string, std::weak_ptr<SendQueue>> queues_;
   rclcpp::Clock::SharedPtr ros_clock_;

@@ -15,8 +15,10 @@ message TransformSpec {
 
 // Clients asking for the same topic, type and `qos` share one ROS subscription; it ends with
 // the last of them. Not shared when the QoS used is TRANSIENT_LOCAL: each such client gets its
-// own subscription and with it the publishers' history (latched data such as /tf_static). Failures: bad topic name, type name or QoS -> INVALID_ARGUMENT; no type
-// given and none known for the topic, or the type is not installed on the Agent (its type
+// own subscription and with it the publishers' history (latched data such as /tf_static).
+//
+// Failures: bad topic name, type name or QoS -> INVALID_ARGUMENT; no type given and none
+// known for the topic, or the type is not installed on the Agent (its type
 // support cannot be loaded) -> NOT_FOUND; no type given and the topic has several ->
 // FAILED_PRECONDITION; `max_subscriptions` of the session reached -> RESOURCE_EXHAUSTED;
 // a transform -> UNIMPLEMENTED (none is offered yet).
@@ -28,9 +30,9 @@ message SubscribeRequest {
   string type = 3;
   // Unset: the Agent chooses a profile compatible with the current publishers, as rosbag2
   // does (RELIABLE if all are, else BEST_EFFORT; TRANSIENT_LOCAL if all are, else VOLATILE;
-  // KEEP_LAST with the publishers' depth, at least 10); without publishers BEST_EFFORT and
-  // VOLATILE, which match any publisher. Set fields replace the chosen ones. KEEP_ALL and
-  // depths above 1000 are refused. `Subscribed.qos` reports the profile actually used.
+  // KEEP_LAST with the publishers' depth, at least 10 and at most 1000); without publishers
+  // BEST_EFFORT and VOLATILE, which match any publisher. Set fields replace the chosen ones.
+  // KEEP_ALL and depths above 1000 are refused. `Subscribed.qos` reports the profile used.
   Qos qos = 4;
   // Upper bound of messages per second sent to this client, within the Agent's limit; 0: the
   // Agent's limit (which may be none). Otherwise at least 0.001 (INVALID_ARGUMENT). A source at
@@ -57,7 +59,9 @@ message TypeDefinition {
 
 // Fails with INVALID_ARGUMENT for a malformed name and NOT_FOUND when the type or one of its
 // dependencies has no .msg file on the Agent, which includes services, actions and the
-// message types derived from them (e.g. "pkg/action/X_FeedbackMessage").
+// message types derived from them (e.g. "pkg/action/X_FeedbackMessage"). Also NOT_FOUND when
+// the definition exceeds the Agent's bounds: more than 256 types, a .msg file over 256 KiB,
+// or a joined text over 1 MiB (the client then shows sizes only, as for an unknown type).
 message GetTypeDefinitionRequest {
   RequestHeader header = 1;
   // "<package>/msg/<Name>" or "<package>/<Name>".

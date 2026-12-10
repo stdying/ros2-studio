@@ -7,6 +7,7 @@ C++17 rclcpp 节点 + gRPC 服务端（§6），ament_cmake / colcon 构建；�
 - **gRPC 来自 git 子模块 `../third_party/grpc`（v1.86.0）**，连同其中的 protobuf、abseil、c-ares、re2，编成静态库；OpenSSL 与 zlib 用系统的（rosdep 键 `libssl-dev`、`zlib`）。不使用系统的 gRPC / protobuf 包。
   - `cargo xtask agent` 会自动浅检出 gRPC 及构建所需的 10 个嵌套子模块（不需要 `git clone --recursive`，那会拉取全部嵌套子模块），并把 gRPC 安装到 `target/agent/<env>/grpc-<key>/`；`key` 取子模块提交号与编译选项的哈希，二者不变就不重新编译。
   - 直接用 colcon 构建时须传 `--cmake-args -DROS2STUDIO_GRPC_PREFIX=<该目录的绝对路径>`。
+  - 测试用的消息包 `test_msgs/`（`ros2studio_agent_test_msgs`）在本包目录里面，colcon 和 rosdep 不会自己找到它：要么把它的路径也交给 colcon（`--base-paths agent agent/test_msgs`，`cargo xtask agent` 就是这样做的），要么不管它，这时 `test_type_definitions` 和 `test_subscribe` 被跳过；`rosdep install` 时加 `--skip-keys ros2studio_agent_test_msgs`。
   - 升级 gRPC：`git -C third_party/grpc fetch --depth 1 origin tag <新版本> && git -C third_party/grpc checkout <新版本>`，再 `git add third_party/grpc` 提交。
 
 ## 构建与测试

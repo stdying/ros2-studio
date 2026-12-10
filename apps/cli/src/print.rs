@@ -94,10 +94,12 @@ fn inline(value: &Value) -> String {
     }
 }
 
-/// Plain when unambiguous, quoted otherwise.
+/// Plain when unambiguous, quoted otherwise: also strings that would read as another
+/// scalar (`42`, `1e3`, `true`, `null`, `~`, `yes`, ...), as `ros2 topic echo` quotes them.
 fn text(s: &str) -> String {
     let plain = !s.is_empty()
         && s.trim() == s
+        && !reads_as_other_scalar(s)
         && !s.starts_with(['-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`'])
         && !s.contains(": ")
         && !s.contains(" #")
@@ -107,6 +109,15 @@ fn text(s: &str) -> String {
     } else {
         serde_json::to_string(s).unwrap_or_default()
     }
+}
+
+/// A YAML 1.1 / 1.2 scalar that is not a string: numbers (also `.5`, `+1`, `0x1f`,
+/// `.inf`, `nan`), booleans and null.
+fn reads_as_other_scalar(s: &str) -> bool {
+    const KEYWORDS: [&str; 16] =
+        ["true", "false", "null", "~", "yes", "no", "on", "off", "y", "n", ".inf", "-.inf", "+.inf", ".nan", "inf", "nan"];
+    let lower = s.to_ascii_lowercase();
+    KEYWORDS.contains(&lower.as_str()) || s.starts_with(|c: char| c.is_ascii_digit() || c == '+' || c == '.') || s.parse::<f64>().is_ok()
 }
 
 /// The Graph of one source.
@@ -148,6 +159,7 @@ mod tests {
             "points": [{"x": 1.5, "y": -2}, {"x": 0, "y": 0}],
             "data": (0..40).collect::<Vec<_>>(),
             "note": "key: value",
+            "texts": ["42", "1e3", "true", "Null", "~", "yes", ".5", "2nd", "v1.0", "nan"],
             "empty": {}
         });
         let mut out = String::new();
@@ -166,6 +178,7 @@ points:
   y: 0
 data: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, ... (40 in total)]
 note: \"key: value\"
+texts: [\"42\", \"1e3\", \"true\", \"Null\", \"~\", \"yes\", \".5\", \"2nd\", v1.0, \"nan\"]
 empty: {}
 ";
         assert_eq!(out, expected);
