@@ -1,4 +1,4 @@
-//! `cargo xtask agent [--container [DISTRO] [--arch arm64]] [--deps]`: builds and tests the
+//! `cargo xtask agent [--container [DISTRO] [--arch arm64]] [--deps] [--e2e]`: builds and tests the
 //! ROS Agent with colcon (task P2-01).
 //!
 //! - Without `--container` it runs in the current, already sourced ROS environment
@@ -18,6 +18,11 @@
 //!   `qemu-aarch64`, except those needing DDS discovery between participants, which
 //!   qemu-user cannot do (the ament linters run in the native build only). The result is in
 //!   `target/agent/<DISTRO>-arm64-cross/install`.
+//!
+//! - `--e2e` (native or container) builds the CLI on the host and the Agent, then runs
+//!   `agent/tools/e2e.sh` instead of the colcon tests: Agent + ROS publishers + CLI (task
+//!   P2-04). The container runs the host-built CLI, so host and image must share the glibc
+//!   generation (CI: ubuntu-24.04 runners and the Jazzy image, both Ubuntu 24.04).
 //!
 //! Both first make sure the git submodule `third_party/grpc` and the nested submodules the
 //! build needs are checked out, then build gRPC (with protobuf, abseil, c-ares, re2; system
@@ -102,10 +107,12 @@ struct Options {
     deps: bool,
     /// Cross compile for this architecture (container mode).
     arch: Option<String>,
+    /// The Agent + CLI end-to-end test instead of the colcon tests.
+    e2e: bool,
 }
 
 fn parse(rest: &[String]) -> Result<Options, Error> {
-    let mut options = Options { container: None, deps: false, arch: None };
+    let mut options = Options { container: None, deps: false, arch: None, e2e: false };
     let mut it = rest.iter().peekable();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -114,6 +121,7 @@ fn parse(rest: &[String]) -> Result<Options, Error> {
                 options.container = Some(distro.unwrap_or_else(|| DEFAULT_DISTRO.to_string()));
             }
             "--deps" => options.deps = true,
+            "--e2e" => options.e2e = true,
             "--arch" => match it.next() {
                 Some(a) if ARCHES.contains(&a.as_str()) => options.arch = Some(a.clone()),
                 Some(a) => return Err(Error::Usage(a.clone())),
@@ -126,6 +134,10 @@ fn parse(rest: &[String]) -> Result<Options, Error> {
         // The container image already carries the dependencies.
         return Err(Error::Usage("--deps".to_string()));
     }
+    if options.e2e && options.arch.is_some() {
+        // The CLI is built for the host; qemu-user cannot run DDS discovery anyway.
+        return Err(Error::Usage("--e2e (not with --arch)".to_string()));
+    }
     if options.arch.is_some() && options.container.is_none() {
         // Cross compilation needs the sysroot of the cross image.
         return Err(Error::Usage("--arch (needs --container)".to_string()));
@@ -136,11 +148,51 @@ fn parse(rest: &[String]) -> Result<Options, Error> {
 pub(crate) fn run(rest: &[String]) -> Result<(), Error> {
     let options = parse(rest)?;
     let commit = grpc_sources()?;
+    let then = if options.e2e { Then::E2e { cli: build_cli()? } } else { Then::Test };
     match (options.container, options.arch) {
         (Some(distro), Some(_arm64)) => cross(&distro, &commit),
-        (Some(distro), None) => container(&distro, &grpc_key(&commit, "")),
-        (None, _) => native(options.deps, &grpc_key(&commit, "")),
+        (Some(distro), None) => container(&distro, &grpc_key(&commit, ""), &then),
+        (None, _) => native(options.deps, &grpc_key(&commit, ""), &then),
     }
+}
+
+/// What follows the colcon build.
+enum Then {
+    /// The Agent's unit tests and linters.
+    Test,
+    /// `agent/tools/e2e.sh` with this CLI (a path relative to the repository).
+    E2e { cli: String },
+}
+
+/// Builds the CLI for the end-to-end test; returns its path relative to the repository root,
+/// which the container mounts.
+fn build_cli() -> Result<String, Error> {
+    // Cargo reports where the executable went (target dir and triple as configured).
+    let out = capture(crate::util::cargo().args([
+        "build",
+        "--locked",
+        "-p",
+        "ros2studio_cli",
+        "--bin",
+        "ros2studio-cli",
+        "--message-format=json-render-diagnostics",
+    ]))?;
+    let cli = cli_executable(&out).ok_or(Error::BuildEnv("cargo did not report the ros2studio-cli executable"))?;
+    let cli = fs::canonicalize(&cli).unwrap_or(cli);
+    let root = fs::canonicalize(root()).unwrap_or_else(|_| root());
+    let relative = cli
+        .strip_prefix(&root)
+        .map_err(|_| Error::BuildEnv("--e2e needs the cargo target directory inside the repository (the container mounts only it)"))?;
+    Ok(relative.display().to_string())
+}
+
+/// The `executable` of the `ros2studio-cli` artifact in cargo's JSON messages.
+fn cli_executable(messages: &str) -> Option<std::path::PathBuf> {
+    messages.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()).find_map(|m| {
+        (m["reason"] == "compiler-artifact" && m["target"]["name"] == "ros2studio-cli")
+            .then(|| m["executable"].as_str().map(std::path::PathBuf::from))
+            .flatten()
+    })
 }
 
 /// Checks out the gRPC submodules the build needs (shallow) and returns the gRPC commit.
@@ -196,13 +248,18 @@ fn colcon(base: &str, verb: &str) -> String {
 /// The bash script that builds gRPC (when `<base>/grpc-<key>` is missing) and builds and
 /// tests the Agent. It runs in the repository root, whose absolute path is `repo`; `base`
 /// (relative) holds the build directories.
-fn script(repo: &str, base: &str, grpc_key: &str, jobs: usize) -> String {
+fn script(repo: &str, base: &str, grpc_key: &str, jobs: usize, then: &Then) -> String {
     let prefix = format!("{repo}/{base}/grpc-{grpc_key}");
     let mut lines = vec!["set -e".to_string()];
     lines.extend(grpc_lines(&prefix, base, "", jobs));
     lines.push(format!("{} --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo -DROS2STUDIO_GRPC_PREFIX={prefix}", colcon(base, "build")));
-    lines.push(format!("{} --return-code-on-test-failure", colcon(base, "test")));
-    lines.push(format!("colcon test-result --test-result-base {base}/build --verbose"));
+    match then {
+        Then::Test => {
+            lines.push(format!("{} --return-code-on-test-failure", colcon(base, "test")));
+            lines.push(format!("colcon test-result --test-result-base {base}/build --verbose"));
+        }
+        Then::E2e { cli } => lines.push(format!("agent/tools/e2e.sh {cli} {base}/install")),
+    }
     lines.join("\n") + "\n"
 }
 
@@ -247,7 +304,7 @@ fn jobs() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
 }
 
-fn native(deps: bool, grpc_key: &str) -> Result<(), Error> {
+fn native(deps: bool, grpc_key: &str, then: &Then) -> Result<(), Error> {
     let distro = env::var("ROS_DISTRO")
         .ok()
         .filter(|d| !d.is_empty())
@@ -263,7 +320,7 @@ fn native(deps: bool, grpc_key: &str) -> Result<(), Error> {
     if repo.contains(|c: char| c.is_whitespace() || "'\"$`\\".contains(c)) {
         return Err(Error::BuildEnv("the repository path must not contain spaces or shell quoting characters"));
     }
-    let script = script(&repo, &format!("target/agent/{distro}"), grpc_key, jobs());
+    let script = script(&repo, &format!("target/agent/{distro}"), grpc_key, jobs(), then);
     sh(Command::new("bash").args(["-c", &script]).current_dir(&root).env(CPPCHECK_ENV.0, CPPCHECK_ENV.1))
 }
 
@@ -328,7 +385,7 @@ fn image(distro: &str) -> Result<String, Error> {
     Ok(tag)
 }
 
-fn container(distro: &str, grpc_key: &str) -> Result<(), Error> {
+fn container(distro: &str, grpc_key: &str, then: &Then) -> Result<(), Error> {
     if !cfg!(target_os = "linux") {
         return Err(Error::BuildEnv("the ROS containers are for Linux hosts"));
     }
@@ -345,7 +402,7 @@ fn container(distro: &str, grpc_key: &str) -> Result<(), Error> {
             "-c",
             &format!(
                 "source /opt/ros/{distro}/setup.bash\n{}",
-                script(REPO, &format!("target/agent/{distro}-container"), grpc_key, jobs())
+                script(REPO, &format!("target/agent/{distro}-container"), grpc_key, jobs(), then)
             ),
         ]);
     sh(&mut c)
@@ -455,8 +512,10 @@ mod tests {
 
     #[test]
     fn parses_the_options() {
-        assert_eq!(parse(&[]).unwrap(), Options { container: None, deps: false, arch: None });
-        assert_eq!(parse(&args(&["--deps"])).unwrap(), Options { container: None, deps: true, arch: None });
+        assert_eq!(parse(&[]).unwrap(), Options { container: None, deps: false, arch: None, e2e: false });
+        assert_eq!(parse(&args(&["--deps"])).unwrap(), Options { container: None, deps: true, arch: None, e2e: false });
+        assert!(parse(&args(&["--container", "--e2e"])).unwrap().e2e);
+        assert!(parse(&args(&["--container", "--e2e", "--arch", "arm64"])).is_err());
         assert_eq!(parse(&args(&["--container", "--arch", "arm64"])).unwrap().arch.as_deref(), Some("arm64"));
         assert!(parse(&args(&["--arch", "arm64"])).is_err());
         assert!(parse(&args(&["--container", "--arch", "riscv64"])).is_err());
@@ -468,7 +527,7 @@ mod tests {
 
     #[test]
     fn script_builds_grpc_once_then_the_agent() {
-        let text = script("/repo", "target/agent/jazzy", "abc", 8);
+        let text = script("/repo", "target/agent/jazzy", "abc", 8, &Then::Test);
         assert!(text.contains("if [ ! -f /repo/target/agent/jazzy/grpc-abc/.complete ]; then"));
         assert!(text.contains(
             "cmake -S third_party/grpc -B target/agent/jazzy/grpc-build -DCMAKE_INSTALL_PREFIX=/repo/target/agent/jazzy/grpc-abc"
@@ -478,6 +537,22 @@ mod tests {
         assert!(text.contains("-DROS2STUDIO_GRPC_PREFIX=/repo/target/agent/jazzy/grpc-abc"));
         assert!(text.contains("--return-code-on-test-failure"));
         assert!(text.contains("colcon test-result --test-result-base target/agent/jazzy/build"));
+        let e2e = script("/repo", "target/agent/jazzy", "abc", 8, &Then::E2e { cli: "target/debug/ros2studio-cli".into() });
+        assert!(!e2e.contains("colcon test"));
+        assert!(e2e.ends_with("\nagent/tools/e2e.sh target/debug/ros2studio-cli target/agent/jazzy/install\n"));
+    }
+
+    #[test]
+    fn the_cli_path_comes_from_cargo() {
+        let messages = concat!(
+            r#"{"reason":"compiler-artifact","target":{"name":"ros2studio_domain"},"executable":null}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"ros2studio-cli"},"executable":"/r/target/x86_64-unknown-linux-gnu/debug/ros2studio-cli"}"#,
+            "\n",
+            r#"{"reason":"build-finished","success":true}"#,
+        );
+        assert_eq!(cli_executable(messages), Some(std::path::PathBuf::from("/r/target/x86_64-unknown-linux-gnu/debug/ros2studio-cli")));
+        assert_eq!(cli_executable(r#"{"reason":"build-finished"}"#), None);
     }
 
     #[test]

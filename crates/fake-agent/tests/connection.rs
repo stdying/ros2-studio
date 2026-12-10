@@ -429,6 +429,64 @@ fn echo_resumes_after_a_lost_stream_without_messages_of_the_old_connection() {
     assert_eq!(agent.sessions(), 3);
 }
 
+/// An Agent that just restarted has not discovered the topic yet and answers `NOT_FOUND`: a
+/// topic subscribed before is retried until it is back (found by the P2-04 E2E). The request
+/// still names no type, so the Agent follows the topic's current type and its publishers' QoS.
+#[test]
+fn after_an_agent_restart_echo_resumes_once_the_topic_is_rediscovered() {
+    let mut h = harness();
+    let agent = h.agent("r1");
+    let failures = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&failures);
+    h.broker.subscribe("connection.subscription_failed", move |e| sink.borrow_mut().push(e.data::<SubscriptionFailed>().unwrap().clone()));
+    h.connect("r1", None);
+    h.echo("r1");
+    h.until_state("r1", Live);
+    wait_for_subscriber(&mut h, &agent);
+
+    // The restart: connections drop and the Graph is empty for a while.
+    agent.remove_topic("/chatter");
+    agent.drop_connections();
+    h.until_state("r1", Reconnecting);
+    h.clock.advance(Duration::from_secs(1));
+    h.until_state("r1", Live);
+    h.pump_until("the NOT_FOUND", |_| !failures.borrow().is_empty());
+    let failure = failures.borrow()[0].clone();
+    assert_eq!((failure.error.code, failure.retrying), (ErrorCode::NotFound, true));
+
+    // Discovered again: the retry after the backoff subscribes.
+    agent.add_topic("/chatter", "std_msgs/msg/String", &["/talker"]).unwrap();
+    h.clock.advance(Duration::from_secs(1));
+    h.pump_until("the retried subscription", |_| agent.subscriber_count("/chatter") == 1);
+    agent.publish_json("/chatter", &json!({"data": "back"})).unwrap();
+    h.pump_until("back", |h| !h.received.is_empty());
+    assert_eq!(h.texts(), ["agent:r1: back"]);
+    let status = h.service.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
+    assert_eq!(status.error, None);
+    assert_eq!(h.took("r1"), [Connecting, Syncing, Live, Reconnecting, Connecting, Syncing, Live]);
+}
+
+/// A topic never subscribed is refused for good when unknown: a typo does not retry forever.
+#[test]
+fn an_unknown_topic_is_refused_for_good() {
+    let mut h = harness();
+    let agent = h.agent("r1");
+    agent.remove_topic("/chatter");
+    let failures = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&failures);
+    h.broker.subscribe("connection.subscription_failed", move |e| sink.borrow_mut().push(e.data::<SubscriptionFailed>().unwrap().clone()));
+    h.connect("r1", None);
+    h.echo("r1");
+    h.until_state("r1", Live);
+    h.pump_until("the refusal", |_| !failures.borrow().is_empty());
+    let failure = failures.borrow()[0].clone();
+    assert_eq!((failure.error.code, failure.retrying), (ErrorCode::NotFound, false));
+    agent.add_topic("/chatter", "std_msgs/msg/String", &["/talker"]).unwrap();
+    h.clock.advance(Duration::from_secs(60));
+    h.settle();
+    assert_eq!(agent.subscriber_count("/chatter"), 0);
+}
+
 #[test]
 fn two_agents_at_once_are_told_apart_by_source() {
     let mut h = harness();
@@ -497,6 +555,7 @@ fn refused_subscriptions() {
     h.until_state("r1", Live);
     h.pump_until("the refusal", |_| !failures.borrow().is_empty());
     assert_eq!(failures.borrow()[0].error.code, ErrorCode::PermissionDenied);
+    assert!(!failures.borrow()[0].retrying);
     let status = h.service.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
     assert_eq!(status.error.unwrap().code, ErrorCode::PermissionDenied);
     // The connection is unaffected.
@@ -563,6 +622,7 @@ fn a_subscription_refused_for_a_limit_leaves_the_connection_alone() {
     h.until_state("r1", Live);
     h.pump_until("the refusal", |_| !failures.borrow().is_empty());
     assert_eq!(failures.borrow()[0].error.code, ErrorCode::ResourceExhausted);
+    assert!(failures.borrow()[0].retrying);
     h.settle();
     assert_eq!(h.took("r1"), [Connecting, Syncing, Live]);
     assert_eq!(agent.sessions(), 1);

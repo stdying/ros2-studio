@@ -19,6 +19,15 @@ cargo xtask agent [--deps]              # 在已 source 的 ROS 环境中；--de
 
 colcon 的 build / install / log 目录在 `target/agent/<distro>[-container]/`。
 
+端到端测试（Agent + ROS 发布者 + CLI，P2-04）：
+
+```sh
+cargo xtask agent --container [jazzy] --e2e   # 主机上构建 CLI，容器里构建 Agent 后运行 tools/e2e.sh
+cargo xtask agent --e2e                       # 在已 source 的 ROS 环境中
+```
+
+容器里运行的是主机构建的 CLI，所以主机与镜像的 glibc 要同代（Ubuntu 24.04 主机配 Jazzy 镜像；CI 同此）。连接 Agent 的命令行用法：`ros2studio-cli --agent http://127.0.0.1:50151 graph | echo <topic> [--json]`。
+
 ### ARM64（机器人）
 
 两种方式，产物相同（arm64 的 `install/` 目录，拷到装有同一 ROS Distribution 的机器人上 `source install/setup.bash` 即可运行）：
@@ -70,4 +79,6 @@ ros2 run ros2studio_agent agent --ros-args --params-file config/agent.yaml
 
 在 ROS 环境里运行的开发工具，不属于 Agent 本身，也不参与 colcon 构建。
 
-- `cdr_samples.sh generate|check [distro]`：在官方容器 `ros:<distro>-ros-base` 中运行 `cdr_samples.py`，生成或核对 `tests/fixtures/cdr/<distro>/` 的 CDR 对照样本（P1-03）。
+- `cdr_samples.sh generate|check [distro]`：在官方容器 `ros:<distro>-ros-base` 中运行 `cdr_samples.py`，生成或核对 `tests/fixtures/cdr/<distro>/` 的 CDR 对照样本（P1-03）。CI 的 agent 任务每次运行 `check`。
+- `e2e.sh <ros2studio-cli> <install>`：Agent + CLI 端到端测试（`cargo xtask agent --e2e` 调用）。启动 Agent、`ros2 topic pub` 发布标准类型和 `ros2studio_agent_test_msgs/Custom`，用 CLI 检查 connect、graph、echo（文本与 JSON，自定义类型按 Agent 发来的定义解码），以及 Agent 重启后 echo 自动接上。每次用随机的 `ROS_DOMAIN_ID` 与端口，发现范围限于本机。
+- `bench.sh <link_bench> <install> [秒]` 与 `load_pub.py`：回环上的传输初测（P2-04）：1 kHz × 100 B、10 Hz × 1 MB，以及大流量期间每 100 ms 一次 `GetGraph` 的往返时间。`link_bench` 是 `crates/agent-client/examples/link_bench.rs`（`cargo build --release -p ros2studio_agent_client --example link_bench`）。

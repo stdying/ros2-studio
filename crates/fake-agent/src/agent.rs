@@ -451,6 +451,7 @@ impl RosLink for FakeAgent {
                 client_receive_ns: self.clock.wall_ns(),
                 agent_ros_time_ns: None,
                 use_sim_time: false,
+                agent_steady_ns: None,
             })
         })();
         Box::pin(async move { result })
@@ -500,7 +501,11 @@ impl RosLink for FakeAgent {
             if state.denied_topics.contains(&request.topic) {
                 return Err(LinkError::PermissionDenied);
             }
-            let type_name = state.topic_type(&request.topic).ok_or(LinkError::NotFound)?;
+            // As the Agent: with a type given, the topic need not be known (yet).
+            let type_name = match &request.type_name {
+                Some(given) => full_name(given).map_err(|_| LinkError::InvalidArgument)?,
+                None => state.topic_type(&request.topic).ok_or(LinkError::NotFound)?,
+            };
             let definition = state.definitions.get(&type_name).map(|text| TypeDefinition {
                 type_name: type_name.clone(),
                 encoding: DefinitionEncoding::Ros2Msg,

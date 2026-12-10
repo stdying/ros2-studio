@@ -41,7 +41,7 @@
 | P2-01 | 🔬 Agent 骨架：gRPC、握手、心跳、配置 | P0-04 | 完成 |
 | P2-02 | Agent：Graph 快照与增量 | P2-01 | 完成 |
 | P2-03 | Agent：订阅转发与类型定义 | P2-01 | 完成 |
-| P2-04 | 🔬 agent-client、CLI 端到端与 agent CI | P1-06, P2-02, P2-03 | 未开始 |
+| P2-04 | 🔬 agent-client、CLI 端到端与 agent CI | P1-06, P2-02, P2-03 | 完成 |
 | P3-01 | Data Engine 实时链路 | P1-06 | 未开始 |
 | P3-02 | GraphService 与列表服务（按帧合并） | P1-06 | 未开始 |
 | P3-03 | 🔬 桌面壳、Component 库骨架与连接界面 | P3-02, P0-03 | 未开始 |

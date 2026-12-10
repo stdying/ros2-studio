@@ -3,7 +3,7 @@
 //! Interim until the Data Engine (P3-01) takes over subscriptions and decoding (on its
 //! decode pool): here the stream's tokio task decodes.
 
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ros2studio_domain::cdr::decode;
@@ -68,17 +68,23 @@ pub(super) struct StreamTask {
     pub(super) gate: Arc<Gate>,
     /// Agent clock minus Studio clock.
     pub(super) clock_offset_ns: Arc<AtomicI64>,
+    /// Set once a session subscribed the topic: a later `NOT_FOUND` then most likely means the
+    /// Agent has not discovered it again yet (it just restarted), and is retried.
+    pub(super) subscribed_once: Arc<AtomicBool>,
 }
 
 impl StreamTask {
     /// Runs until the stream fails or ends (an error), or the consumer drops it (`Ok`).
     pub(super) async fn run(self) -> Result<(), LinkError> {
+        // No type, even when one is known: the Agent then follows the topic's current type and
+        // adapts the QoS to its publishers (a latched topic stays TRANSIENT_LOCAL).
         let request = SubscribeRequest { topic: self.topic.clone(), ..SubscribeRequest::default() };
         let mut stream = self.link.subscribe(request).await?;
         let mut current: Option<(String, Arc<MessageType>)> = None;
         while let Some(event) = stream.next().await {
             match event? {
                 SubscriptionEvent::Subscribed { type_name, definition, .. } => {
+                    self.subscribed_once.store(true, Ordering::Relaxed);
                     // Without a definition the type is not installed on the robot (§6.8).
                     let ty = definition.and_then(|d| TypeRegistry::new().add_message(&type_name, &d.text).ok());
                     current = ty.map(|ty| (type_name, ty));

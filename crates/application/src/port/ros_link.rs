@@ -89,6 +89,9 @@ pub struct HeartbeatSample {
     /// The Agent node's ROS time, when it differs from its wall clock.
     pub agent_ros_time_ns: Option<i64>,
     pub use_sim_time: bool,
+    /// The Agent's monotonic clock (arbitrary epoch) at `agent_send_ns`: tells a step of the
+    /// robot's wall clock from drift. `None` when the Agent does not report it.
+    pub agent_steady_ns: Option<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

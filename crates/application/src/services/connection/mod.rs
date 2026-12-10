@@ -8,7 +8,7 @@ mod graph;
 mod stream;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -108,6 +108,8 @@ struct TopicStream {
     transient: bool,
     /// Passing failures in a row, for the retry backoff.
     failures: u32,
+    /// A session subscribed the topic before (see `StreamTask::subscribed_once`).
+    subscribed_once: Arc<AtomicBool>,
 }
 
 impl ConnectionServiceImpl {
@@ -344,6 +346,7 @@ impl Machine<'_> {
             stamp,
             gate: Arc::clone(&topic.gate),
             clock_offset_ns: Arc::clone(&c.clock_offset_ns),
+            subscribed_once: Arc::clone(&topic.subscribed_once),
         };
         let (token, post, source, stream) =
             (c.streams.token().child_token(), Arc::clone(&self.deps.post), c.target.source_id.clone(), topic.id);
@@ -363,11 +366,17 @@ impl Machine<'_> {
         // connection would subscribe everything again and hit the same refusal). A refusal
         // (permission, unknown topic, bad request) stays; anything else (a limit such as the
         // number of subscriptions, a deadline, an Agent error) is retried with backoff.
-        let transient =
-            !matches!(error, LinkError::PermissionDenied | LinkError::NotFound | LinkError::InvalidArgument | LinkError::Unimplemented);
-        let info = ErrorInfo::from(error);
         let Some(stamp) = c.streams_stamp else { return };
         if let Some(s) = self.streams.iter_mut().find(|s| s.id == stream) {
+            // A topic subscribed before and now unknown: the Agent most likely restarted and has
+            // not discovered it again yet, so it is retried as well.
+            let refused = match error {
+                LinkError::NotFound => !s.subscribed_once.load(Ordering::Relaxed),
+                LinkError::PermissionDenied | LinkError::InvalidArgument | LinkError::Unimplemented => true,
+                _ => false,
+            };
+            let transient = !refused;
+            let info = ErrorInfo::from(error);
             s.gate.close();
             s.error = Some(info.clone());
             s.transient = transient;
@@ -378,7 +387,7 @@ impl Machine<'_> {
                 let _ = post_after(self.deps.clock.as_ref(), backoff(s.failures), Arc::clone(&self.deps.post), msg);
             }
             if let Some(ctx) = self.ctx {
-                ctx.emit(SubscriptionFailed { source: s.source.clone(), stream, topic: s.topic.clone(), error: info });
+                ctx.emit(SubscriptionFailed { source: s.source.clone(), stream, topic: s.topic.clone(), error: info, retrying: transient });
             }
         }
     }
@@ -495,6 +504,7 @@ impl ConnectionService for ConnectionServiceImpl {
             error: None,
             transient: false,
             failures: 0,
+            subscribed_once: Arc::new(AtomicBool::new(false)),
         });
         let Self { deps, ctx, connections, streams } = self;
         let c = &connections[&request.source];

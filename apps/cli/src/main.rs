@@ -17,8 +17,8 @@ USAGE:
 
 CONNECTIONS (at least one; several connect at once, one data source each):
     --fake <script.json>    a fake Agent run from a script (see crates/fake-agent)
-    --agent <address>       an Agent (not available yet: P2-04)
-    --token <token>         the token for --agent
+    --agent <address>       an Agent: http://host[:port] (port 50151 when none is given)
+    --token <token>         the token for --agent (Agents accept tokens from P7-02 on)
 
 COMMANDS:
     connect                         connect, print each Agent's Welcome once all are live
@@ -124,7 +124,7 @@ mod tests {
         let a = args("--fake a.json --fake b.json echo /scan --json --count 3").unwrap();
         assert_eq!(a.fakes.len(), 2);
         assert!(matches!(a.command, Command::Echo { ref topic, json: true, count: Some(3) } if topic == "/scan"));
-        assert!(matches!(args("--agent 10.0.0.5:7600 --token t graph").unwrap().command, Command::Graph));
+        assert!(matches!(args("--agent http://10.0.0.5:7600 --token t graph").unwrap().command, Command::Graph));
         assert_eq!(usage("connect"), "no connection given (`--fake` or `--agent`)");
         assert_eq!(usage("--fake a.json echo"), "`echo` needs a topic");
         assert_eq!(usage("--fake a.json echo /x --count x"), "`--count` needs a number, not `x`");

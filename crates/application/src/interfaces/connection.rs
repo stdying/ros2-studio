@@ -169,13 +169,16 @@ impl EventData for ConnectionStateChanged {
     }
 }
 
-/// `connection.subscription_failed`: the Agent refused a topic stream.
+/// `connection.subscription_failed`: the Agent refused or ended a topic stream.
 #[derive(Clone, PartialEq, Debug)]
 pub struct SubscriptionFailed {
     pub source: SourceId,
     pub stream: StreamId,
     pub topic: String,
     pub error: ErrorInfo,
+    /// The stream is opened again after a backoff (a passing failure); otherwise it stays
+    /// stopped until the next session or for good.
+    pub retrying: bool,
 }
 
 impl EventData for SubscriptionFailed {

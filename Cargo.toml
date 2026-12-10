@@ -54,6 +54,9 @@ serde_json = "1"
 # Async runtime for RosLink and downloads (spec §7.2); services themselves stay synchronous.
 tokio = { version = "1.54.1", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }
+tokio-stream = { version = "0.1.19", default-features = false }
+# Diagnostics of the Port crates (spec §13: logs carry the correlation id, never tokens).
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 # Shared byte buffers: large CDR arrays are decoded as slices of the received buffer (spec §8.3).
 bytes = "1.12.2"
 # Agent protocol (spec §6.1): gRPC client code generated from contracts/proto; protoc comes

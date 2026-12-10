@@ -12,11 +12,13 @@ mod decode;
 mod encode;
 mod error;
 pub mod json;
+mod retain;
 mod value;
 
 pub use decode::{decode, decode_with};
 pub use encode::encode;
 pub use error::{DecodeError, EncodeError};
+pub use retain::{keeps_slice, retain, RETAIN_MAX_SHARE, RETAIN_MIN_BYTES};
 pub use value::{DecodedMessage, DecodedValue, PrimitiveArray};
 
 /// Primitive arrays with more elements than this are kept as slices of the received

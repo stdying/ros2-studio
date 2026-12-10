@@ -1,17 +1,32 @@
 //! `RosLink` implementation over the ROS2 Studio Agent protocol `ros2studio.agent.v1` (gRPC, spec §6).
 //!
 //! Port implementation crate (spec §4.2, §7.3): depends only on the Port traits in
-//! `application` and on `domain`. Protocol DTOs stay private to this crate.
+//! `application` and on `domain`. Protocol DTOs stay private to this crate: the public API
+//! is [`AgentLink`] and its constants.
+//!
+//! - DTO → Port types in `convert`; gRPC status → [`LinkError`](ros2studio_application::port::LinkError)
+//!   in `status` (the error code of the status details, never the peer's text).
+//! - Message payloads arrive as `bytes::Bytes` slices of tonic's receive buffer and reach
+//!   `domain::cdr::decode` without a copy; small ones are copied out
+//!   ([`cdr::retain`](ros2studio_domain::cdr::retain)) so that they do not pin the buffer.
 
-/// Code generated from `contracts/proto` (messages and the `Agent` gRPC client).
-/// Crate-private: protocol DTOs never leave this crate (spec §4.3-3).
+mod convert;
+mod link;
+mod status;
+#[cfg(test)]
+mod tests;
+
+pub use link::{AgentLink, CALL_TIMEOUT, CONNECT_TIMEOUT, DEFAULT_PORT, MAX_GRAPH_BYTES};
+
+/// Code generated from `contracts/proto` (messages, the `Agent` gRPC client, and for tests
+/// the server). Crate-private: protocol DTOs never leave this crate (spec §4.3-3).
 #[allow(dead_code, unreachable_pub, clippy::all, clippy::pedantic)]
 pub(crate) mod proto {
     tonic::include_proto!("ros2studio.agent.v1");
 }
 
 #[cfg(test)]
-mod tests {
+mod dto_tests {
     use super::proto;
     use prost::Message;
 
@@ -30,7 +45,7 @@ mod tests {
 
     #[test]
     fn optional_times_stay_absent() {
-        let m = proto::RawMessage { receive_time_ns: 5, size: 4, cdr: vec![0, 1, 0, 0], ..Default::default() };
+        let m = proto::RawMessage { receive_time_ns: 5, size: 4, cdr: vec![0, 1, 0, 0].into(), ..Default::default() };
         let back = proto::RawMessage::decode(m.encode_to_vec().as_slice()).expect("decode");
         assert_eq!(back.publish_time_ns, None);
         assert_eq!(back.sequence, None);

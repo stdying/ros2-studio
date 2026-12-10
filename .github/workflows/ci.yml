@@ -2,7 +2,8 @@
 #
 #   logic  Linux / Windows / macOS, no Qt and no ROS: cargo xtask check + test + proto + wit;
 #          check --mobile: the Core crates for Android (Linux) and iOS (macOS)
-#   agent  ROS official container per target Distribution: cargo xtask agent --container
+#   agent  ROS official container per target Distribution: cargo xtask agent --container;
+#          natively also the Agent + CLI end-to-end test (--e2e) and the CDR sample check
 #   app-*  Linux / macOS / Windows: build the desktop app against the static Qt of
 #          `cargo xtask prepare` (cached; a cache miss builds Qt, ~1 h)
 name: CI
@@ -55,7 +56,10 @@ jobs:
   # third_party/grpc, via `cargo xtask agent --container`:
   #   - native on x86_64 and on arm64 runners: colcon build, unit/handshake/capability
   #     tests and the ament linters;
-  #   - cross compiled for arm64 on x86_64 (--arch arm64), tests under qemu-aarch64.
+  #   - cross compiled for arm64 on x86_64 (--arch arm64), tests under qemu-aarch64;
+  #   - native only: the Agent + CLI end-to-end test (agent/tools/e2e.sh: Graph, echo of a
+  #     standard and a custom type, an Agent restart), and the P1-03 CDR samples compared
+  #     with what the Distribution writes (agent/tools/cdr_samples.sh check).
   agent:
     strategy:
       fail-fast: false
@@ -70,6 +74,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust toolchain
         run: rustup toolchain install
+      # Cargo cache for the CLI of the end-to-end test (built on the runner, Ubuntu 24.04 as
+      # the Jazzy image, and run in the container). Before the gRPC cache on purpose: post
+      # steps run in reverse, so the gRPC cache is saved before rust-cache cleans target/
+      # (which removes target/agent).
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.arch == ''
       - name: gRPC submodule commit
         id: grpc
         run: echo "commit=$(git rev-parse HEAD:third_party/grpc)" >> "$GITHUB_OUTPUT"
@@ -83,6 +93,12 @@ jobs:
           key: agent-grpc-${{ matrix.distro }}-${{ runner.arch }}-${{ matrix.arch || 'native' }}-${{ steps.grpc.outputs.commit }}-${{ hashFiles('xtask/src/agent.rs', 'agent/cmake/*.cmake') }}
       - name: cargo xtask agent
         run: cargo xtask agent --container ${{ matrix.distro }} ${{ matrix.arch && format('--arch {0}', matrix.arch) || '' }}
+      - name: Agent + CLI end-to-end
+        if: matrix.arch == ''
+        run: cargo xtask agent --container ${{ matrix.distro }} --e2e
+      - name: CDR samples against ${{ matrix.distro }}
+        if: matrix.arch == ''
+        run: agent/tools/cdr_samples.sh check ${{ matrix.distro }}
 
   # The Qt desktop app, built like a release: against the Qt of `cargo xtask prepare`.
   # The Qt install is cached under the key `--print-key` derives from the build recipe;

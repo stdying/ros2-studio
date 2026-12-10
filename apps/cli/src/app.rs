@@ -10,14 +10,15 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ros2studio_agent_client::AgentLink;
 use ros2studio_application::broker::{Broker, BrokerMsg, Interface, ServiceRef, StreamHandle};
-use ros2studio_application::clock::SystemClock;
+use ros2studio_application::clock::{Clock, SystemClock};
 use ros2studio_application::interfaces::connection::{
     ConnectionMsg, ConnectionService, ConnectionState, ConnectionStateChanged, ConnectionTarget, LinkFactory, SubscriptionFailed,
     TopicRequest,
 };
 use ros2studio_application::model::{MessageEnvelope, Principal, Secret, SourceId};
-use ros2studio_application::port::{LinkError, RosLink};
+use ros2studio_application::port::RosLink;
 use ros2studio_application::services::connection::{descriptor, ConnectionDeps, ConnectionServiceImpl};
 use ros2studio_application::task::Poster;
 use ros2studio_fake_agent::{FakeAgent, Script};
@@ -72,10 +73,10 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, CliError> {
         let source = SourceId::new(format!("agent:{address}"));
         targets.push(ConnectionTarget { source_id: source, address: address.clone(), token: args.token.clone().map(Secret::new) });
     }
+    let link_clock: Arc<dyn Clock> = clock.clone();
     let links: LinkFactory = Arc::new(move |target: &ConnectionTarget| match fakes.get(&target.address) {
         Some(agent) => Ok(Arc::new(agent.clone()) as Arc<dyn RosLink>),
-        // The gRPC client arrives with P2-04.
-        None => Err(LinkError::Unimplemented),
+        None => Ok(Arc::new(AgentLink::new(&target.address, Arc::clone(&link_clock))?) as Arc<dyn RosLink>),
     });
 
     let mut broker = Broker::new(clock.clone(), poster(&tx, AppMsg::Broker));
@@ -106,8 +107,12 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, CliError> {
     let counter = Arc::clone(&refused);
     broker.subscribe("connection.subscription_failed", move |event| {
         if let Some(failure) = event.data::<SubscriptionFailed>() {
-            eprintln!("{} {}: subscription refused ({})", failure.source, failure.topic, failure.error);
-            *counter.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+            if failure.retrying {
+                eprintln!("{} {}: subscription failed, retrying ({})", failure.source, failure.topic, failure.error);
+            } else {
+                eprintln!("{} {}: subscription refused ({})", failure.source, failure.topic, failure.error);
+                *counter.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+            }
         }
     });
 
