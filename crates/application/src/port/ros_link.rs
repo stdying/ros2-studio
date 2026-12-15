@@ -156,8 +156,9 @@ pub struct GraphTopic {
     pub subscribers: Vec<Endpoint>,
 }
 
+/// A ROS service in the Graph (not to be confused with the `GraphService` interface).
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct GraphService {
+pub struct GraphRosService {
     pub name: String,
     pub types: Vec<String>,
     pub servers: Vec<String>,
@@ -178,7 +179,7 @@ pub struct GraphSnapshot {
     pub cursor: u64,
     pub nodes: Vec<GraphNode>,
     pub topics: Vec<GraphTopic>,
-    pub services: Vec<GraphService>,
+    pub services: Vec<GraphRosService>,
     pub actions: Vec<GraphAction>,
 }
 
@@ -190,7 +191,7 @@ pub struct GraphDelta {
     pub nodes_removed: Vec<String>,
     pub topics_changed: Vec<GraphTopic>,
     pub topics_removed: Vec<String>,
-    pub services_changed: Vec<GraphService>,
+    pub services_changed: Vec<GraphRosService>,
     pub services_removed: Vec<String>,
     pub actions_changed: Vec<GraphAction>,
     pub actions_removed: Vec<String>,

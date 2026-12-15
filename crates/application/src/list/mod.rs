@@ -10,7 +10,16 @@
 //! service first *plans* a change (read-only), then hands the modification to `run` as a
 //! closure, so no mutable borrow of the service is held while a primitive runs — which
 //! satisfies Qt's re-entrancy constraint. Changes are merged per frame by the services
-//! (spec §7.2): a service applies what accumulated since the last `tick()` in one `run`.
+//! (spec §7.2): a service applies what accumulated since the last `tick()` in one go.
+//!
+//! Two merging helpers cover the usual lists:
+//! - [`sorted`]: lists recomputed as a whole (Node / Topic lists): the difference to the
+//!   shown rows as a few removal, insertion and change runs, or a Reset;
+//! - [`ring`]: bounded append-only lists (messages, logs): one head removal plus one tail
+//!   insertion per frame, or a Reset; pausing keeps the rows still.
+
+pub mod ring;
+pub mod sorted;
 
 /// One list change. Rows are numbered as the list was **before** the change; ranges are
 /// inclusive.

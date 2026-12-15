@@ -19,7 +19,7 @@ pub use data_source::{ChannelInfo, DataSource, SourceError, SourceRecord};
 pub use plugin_runtime::{PluginError, PluginLimits, PluginRuntime, PluginWorld};
 pub use record_sink::{RecordError, RecordSink, RecordSummary};
 pub use ros_link::{
-    Access, AgentLimits, DefinitionEncoding, Durability, Endpoint, GraphAction, GraphDelta, GraphNode, GraphService, GraphSnapshot,
+    Access, AgentLimits, DefinitionEncoding, Durability, Endpoint, GraphAction, GraphDelta, GraphNode, GraphRosService, GraphSnapshot,
     GraphTopic, HeartbeatSample, Hello, History, LinkError, Liveliness, MessageBatch, Permissions, ProtocolVersion, Qos, RawMessage,
     Reliability, RosLink, SubscribeRequest, SubscriptionEvent, TransformSpec, TypeDefinition, Welcome, PROTOCOL_VERSION,
 };

@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::broker::{BrokerError, Caller, EventData, Interface, Service, StreamHandle};
 use crate::error::{CodedError, ErrorCode, ErrorInfo};
 use crate::model::{MessageEnvelope, Secret, SourceId, StreamId};
-use crate::port::{GraphDelta, GraphSnapshot, HeartbeatSample, LinkError, RosLink, Welcome};
+use crate::port::{GraphSnapshot, HeartbeatSample, LinkError, RosLink, Welcome};
 use crate::task::Stamp;
 
 /// Agent connections, one data source each (spec §13.4). Every connection runs its own
@@ -36,8 +36,9 @@ pub trait ConnectionService: Service {
 
     fn connection(&self, source: &SourceId) -> Option<ConnectionInfo>;
 
-    /// The last Graph of the source (kept while disconnected).
-    fn graph(&self, source: &SourceId) -> Option<GraphSnapshot>;
+    /// The last Graph of the source (kept while disconnected); `connection.graph_changed`
+    /// tells when it changed. Do not keep it: the next change would have to copy it.
+    fn graph(&self, source: &SourceId) -> Option<Arc<GraphSnapshot>>;
 
     /// Decoded messages of a topic. The caller needs `data.read(<topic>)`. The stream
     /// survives reconnects (it is subscribed again in `Syncing`) and never carries
@@ -169,6 +170,35 @@ impl EventData for ConnectionStateChanged {
     }
 }
 
+/// `connection.graph_changed`: [`ConnectionService::graph`] of `source` changed (a new
+/// snapshot, or the deltas that arrived since the last event). Emitted at most once per
+/// batch of deltas, so it is not a high-frequency event.
+#[derive(Clone, PartialEq, Debug)]
+pub struct GraphChanged {
+    pub source: SourceId,
+    /// The Graph's cursor now.
+    pub cursor: u64,
+}
+
+impl EventData for GraphChanged {
+    fn name(&self) -> &str {
+        "connection.graph_changed"
+    }
+}
+
+/// `connection.removed`: the connection and its Graph are gone
+/// ([`ConnectionService::remove`]).
+#[derive(Clone, PartialEq, Debug)]
+pub struct ConnectionRemoved {
+    pub source: SourceId,
+}
+
+impl EventData for ConnectionRemoved {
+    fn name(&self) -> &str {
+        "connection.removed"
+    }
+}
+
 /// `connection.subscription_failed`: the Agent refused or ended a topic stream.
 #[derive(Clone, PartialEq, Debug)]
 pub struct SubscriptionFailed {
@@ -252,12 +282,8 @@ pub(crate) enum Msg {
         stamp: Stamp,
         result: Result<GraphSnapshot, LinkError>,
     },
-    Delta {
-        source: SourceId,
-        stamp: Stamp,
-        result: Result<GraphDelta, LinkError>,
-    },
-    WatchEnded {
+    /// The Graph watch queued deltas (or its end) since the queue was last drained.
+    GraphWake {
         source: SourceId,
         stamp: Stamp,
     },
@@ -293,8 +319,7 @@ impl Msg {
         match self {
             Msg::Hello { source, .. }
             | Msg::Graph { source, .. }
-            | Msg::Delta { source, .. }
-            | Msg::WatchEnded { source, .. }
+            | Msg::GraphWake { source, .. }
             | Msg::Heartbeat { source, .. }
             | Msg::HeartbeatDue { source, .. }
             | Msg::Retry { source, .. }

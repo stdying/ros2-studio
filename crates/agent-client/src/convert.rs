@@ -9,7 +9,7 @@ use bytes::Bytes;
 use prost::Message;
 use ros2studio_application::model::RobotId;
 use ros2studio_application::port::{
-    Access, AgentLimits, DefinitionEncoding, Durability, Endpoint, GraphAction, GraphDelta, GraphNode, GraphService, GraphSnapshot,
+    Access, AgentLimits, DefinitionEncoding, Durability, Endpoint, GraphAction, GraphDelta, GraphNode, GraphRosService, GraphSnapshot,
     GraphTopic, History, LinkError, Liveliness, MessageBatch, Permissions, ProtocolVersion, Qos, RawMessage, Reliability, SubscribeRequest,
     SubscriptionEvent, TransformSpec, TypeDefinition, Welcome,
 };
@@ -136,8 +136,8 @@ fn topic(t: proto::Topic) -> GraphTopic {
     }
 }
 
-fn service(s: proto::Service) -> GraphService {
-    GraphService { name: s.name, types: s.types, servers: s.servers, clients: s.clients }
+fn service(s: proto::Service) -> GraphRosService {
+    GraphRosService { name: s.name, types: s.types, servers: s.servers, clients: s.clients }
 }
 
 fn action(a: proto::Action) -> GraphAction {

@@ -3,3 +3,4 @@
 //! other only through these traits and the Broker.
 
 pub mod connection;
+pub mod graph;

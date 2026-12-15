@@ -216,7 +216,12 @@ impl FakeAgent {
     }
 
     pub fn add_node(&self, name: &str) {
-        let node = GraphNode { name: name.to_owned(), instances: 1 };
+        self.add_node_instances(name, 1);
+    }
+
+    /// A node name shared by `instances` nodes (spec §10.1: flagged, not merged).
+    pub fn add_node_instances(&self, name: &str, instances: u32) {
+        let node = GraphNode { name: name.to_owned(), instances };
         self.state().change(|g, d| {
             g.nodes.retain(|n| n.name != node.name);
             g.nodes.push(node.clone());

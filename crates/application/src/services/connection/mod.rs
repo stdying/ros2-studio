@@ -16,13 +16,17 @@ use crate::broker::{Caller, Interface, Service, ServiceContext, ServiceDescripto
 use crate::clock::{post_after, Clock, TimerId};
 use crate::error::ErrorInfo;
 use crate::interfaces::connection::{
-    ConnectionError, ConnectionInfo, ConnectionMsg, ConnectionService, ConnectionState, ConnectionStateChanged, ConnectionTarget,
-    LinkFactory, Msg, SubscriptionFailed, TopicRequest, TopicStreamStatus,
+    ConnectionError, ConnectionInfo, ConnectionMsg, ConnectionRemoved, ConnectionService, ConnectionState, ConnectionStateChanged,
+    ConnectionTarget, GraphChanged, LinkFactory, Msg, SubscriptionFailed, TopicRequest, TopicStreamStatus,
 };
 use crate::model::{MessageEnvelope, Provider, ServiceId, SourceId, StreamId};
 use crate::port::{GraphSnapshot, HeartbeatSample, Hello, LinkError, RosLink, Welcome, PROTOCOL_VERSION};
 use crate::task::{spawn_async, ConnectionGeneration, Poster, RequestGeneration, Stamp};
+use crate::wake::WakeQueue;
+use graph::WatchItem;
 use stream::{Gate, StreamTask};
+
+pub use graph::DELTA_QUEUE;
 
 /// The first retry delay; doubled per failed attempt up to [`BACKOFF_MAX`].
 pub const BACKOFF_START: Duration = Duration::from_secs(1);
@@ -85,7 +89,11 @@ struct Connection {
     streams_stamp: Option<Stamp>,
     /// The retry or the next heartbeat.
     timer: Option<TimerId>,
-    graph: Option<GraphSnapshot>,
+    /// Shared with readers of [`ConnectionService::graph`]; deltas copy it only if one
+    /// still holds it.
+    graph: Option<Arc<GraphSnapshot>>,
+    /// Deltas of the current Graph watch (see [`graph`]).
+    graph_queue: Option<WakeQueue<WatchItem>>,
     clock_offset_ns: Arc<AtomicI64>,
     /// Set by the session's first heartbeat; the topic streams start then, so that no
     /// message is mapped onto the timeline with a made-up offset (spec §8.3).
@@ -170,6 +178,7 @@ impl Machine<'_> {
         c.hello.cancel();
         c.graph_request.cancel();
         c.graph_stamp = None;
+        c.graph_queue = None;
         c.heartbeat.cancel();
         c.streams.cancel();
         c.streams_stamp = None;
@@ -251,13 +260,19 @@ impl Machine<'_> {
         }
     }
 
-    /// The Graph must be fetched again; after too many times in a row the session fails.
+    /// The Agent asked for a new snapshot; after too many times in a row the session fails.
     fn resync(&mut self, c: &mut Connection) {
         c.resyncs += 1;
         if c.resyncs > MAX_RESYNCS {
             c.resync_failed = true;
             return self.fail(c, LinkError::ResyncRequired);
         }
+        self.refetch(c);
+    }
+
+    /// Back to `Syncing` for a new snapshot. Not counted as a resync when Studio lost the
+    /// deltas itself (the queue overflowed): that is no fault of the Agent's.
+    fn refetch(&mut self, c: &mut Connection) {
         self.transition(c, ConnectionState::Syncing, None);
         self.fetch_graph(c);
     }
@@ -265,6 +280,7 @@ impl Machine<'_> {
     fn fetch_graph(&self, c: &mut Connection) {
         let stamp = c.graph_request.bump(&c.generation);
         c.graph_stamp = Some(stamp);
+        c.graph_queue = None;
         let (link, source) = (Arc::clone(&c.link), c.target.source_id.clone());
         spawn_async(
             &self.deps.runtime,
@@ -275,34 +291,85 @@ impl Machine<'_> {
         );
     }
 
-    /// `Live` once the snapshot is in; Graph changes follow from its cursor.
+    /// `Live` once the snapshot is in; Graph changes follow from its cursor, through a
+    /// bounded queue that wakes the service once ([`graph`]).
     fn graph_received(&self, c: &mut Connection, snapshot: GraphSnapshot) {
         let cursor = snapshot.cursor;
-        c.graph = Some(snapshot);
+        c.graph = Some(Arc::new(snapshot));
         let Some(stamp) = c.graph_stamp else { return };
-        let token = c.graph_request.token().clone();
-        let (link, source, post) = (Arc::clone(&c.link), c.target.source_id.clone(), Arc::clone(&self.deps.post));
+        let (post, source) = (Arc::clone(&self.deps.post), c.target.source_id.clone());
+        let queue = WakeQueue::new(DELTA_QUEUE, move || post(ConnectionMsg::from(Msg::GraphWake { source: source.clone(), stamp })));
+        c.graph_queue = Some(queue.clone());
+        let (token, link) = (c.graph_request.token().clone(), Arc::clone(&c.link));
         self.deps.runtime.spawn(async move {
             let watch = async {
                 let mut stream = match link.watch_graph(cursor).await {
                     Ok(stream) => stream,
-                    Err(error) => return post(ConnectionMsg::from(Msg::Delta { source: source.clone(), stamp, result: Err(error) })),
+                    Err(error) => return queue.push(WatchItem::Failed(error)),
                 };
                 while let Some(item) = stream.next().await {
-                    let failed = item.is_err();
-                    post(ConnectionMsg::from(Msg::Delta { source: source.clone(), stamp, result: item }));
-                    if failed {
-                        return;
+                    match item {
+                        Ok(delta) => queue.push(WatchItem::Delta(delta)),
+                        Err(error) => return queue.push(WatchItem::Failed(error)),
                     }
                 }
-                post(ConnectionMsg::from(Msg::WatchEnded { source: source.clone(), stamp }));
+                queue.push(WatchItem::Ended);
             };
             token.run_until_cancelled(watch).await;
         });
         if !c.resync_failed {
             c.attempts = 0;
         }
+        self.graph_changed(c);
         self.transition(c, ConnectionState::Live, None);
+    }
+
+    fn graph_changed(&self, c: &Connection) {
+        if let (Some(ctx), Some(graph)) = (self.ctx, c.graph.as_ref()) {
+            ctx.emit(GraphChanged { source: c.target.source_id.clone(), cursor: graph.cursor });
+        }
+    }
+
+    /// Applies the queued deltas. Lost ones (the queue overflowed) make the snapshot be
+    /// fetched again; the end of the watch fails the session (or resyncs).
+    ///
+    /// Drained here in `handle`, not in a per-frame `tick()` as topic data is: Graph deltas
+    /// are control data, coalesced by the Agent (50 ms) and few, and the connection state
+    /// depends on them; the queue only bounds them (spec §8.8).
+    fn graph_woken(&mut self, c: &mut Connection) {
+        let Some(drained) = c.graph_queue.as_ref().map(WakeQueue::drain) else { return };
+        let (mut applied, mut end) = (false, None);
+        for item in drained.items {
+            match item {
+                WatchItem::Delta(delta) => {
+                    if let (0, Some(graph)) = (drained.dropped, c.graph.as_mut()) {
+                        graph::apply(Arc::make_mut(graph), delta);
+                        applied = true;
+                    }
+                }
+                WatchItem::Failed(error) => {
+                    end = Some(error);
+                    break;
+                }
+                WatchItem::Ended => {
+                    end = Some(LinkError::Unavailable);
+                    break;
+                }
+            }
+        }
+        if applied {
+            c.resyncs = 0;
+            if c.resync_failed {
+                (c.resync_failed, c.attempts) = (false, 0);
+            }
+            self.graph_changed(c);
+        }
+        match end {
+            Some(LinkError::ResyncRequired) => self.resync(c),
+            Some(error) => self.fail(c, error),
+            None if drained.dropped > 0 => self.refetch(c),
+            None => {}
+        }
     }
 
     fn heartbeat(&self, c: &mut Connection) {
@@ -440,6 +507,7 @@ impl ConnectionService for ConnectionServiceImpl {
             streams_stamp: None,
             timer: None,
             graph: None,
+            graph_queue: None,
             clock_offset_ns: Arc::new(AtomicI64::new(0)),
             clock_offset_known: false,
             resyncs: 0,
@@ -471,6 +539,9 @@ impl ConnectionService for ConnectionServiceImpl {
         self.disconnect(source)?;
         self.connections.remove(source);
         self.streams.retain(|s| s.source != *source);
+        if let Some(ctx) = &self.ctx {
+            ctx.emit(ConnectionRemoved { source: source.clone() });
+        }
         Ok(())
     }
 
@@ -482,7 +553,7 @@ impl ConnectionService for ConnectionServiceImpl {
         self.connections.get(source).map(ConnectionServiceImpl::info)
     }
 
-    fn graph(&self, source: &SourceId) -> Option<GraphSnapshot> {
+    fn graph(&self, source: &SourceId) -> Option<Arc<GraphSnapshot>> {
         self.connections.get(source)?.graph.clone()
     }
 
@@ -550,27 +621,15 @@ impl ConnectionService for ConnectionServiceImpl {
                     Err(error) => machine.fail(c, error),
                 }
             }
-            Msg::Delta { stamp, result, .. } => {
-                if !c.graph_request.is_current(&c.generation, stamp) || c.state != ConnectionState::Live {
+            Msg::GraphWake { stamp, .. } => {
+                if !c.graph_request.is_current(&c.generation, stamp) {
                     return;
                 }
-                match result {
-                    Ok(delta) => {
-                        c.resyncs = 0;
-                        if c.resync_failed {
-                            (c.resync_failed, c.attempts) = (false, 0);
-                        }
-                        if let Some(graph) = c.graph.as_mut() {
-                            graph::apply(graph, delta);
-                        }
-                    }
-                    Err(LinkError::ResyncRequired) => machine.resync(c),
-                    Err(error) => machine.fail(c, error),
-                }
-            }
-            Msg::WatchEnded { stamp, .. } => {
-                if c.graph_request.is_current(&c.generation, stamp) && c.state == ConnectionState::Live {
-                    machine.fail(c, LinkError::Unavailable);
+                if c.state == ConnectionState::Live {
+                    machine.graph_woken(c);
+                } else if let Some(queue) = &c.graph_queue {
+                    // Drained all the same, so that the queue wakes again.
+                    queue.drain();
                 }
             }
             Msg::Heartbeat { stamp, result, .. } => {

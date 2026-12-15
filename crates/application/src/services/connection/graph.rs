@@ -1,6 +1,26 @@
-//! Keeping a Graph snapshot up to date with deltas. Minimal until GraphService (P3-02).
+//! Keeping the session's Graph snapshot up to date with the watch's deltas. GraphService
+//! builds its model from the result (`connection.graph_changed`).
+//!
+//! The watch task does not post one message per delta: it queues them in a bounded
+//! [`WakeQueue`](crate::wake::WakeQueue) that wakes the service once, and the service
+//! applies whatever is queued. When the queue overflows (the UI thread stalled), deltas
+//! are lost and the snapshot is fetched again, as for `RESYNC_REQUIRED`.
 
-use crate::port::{GraphDelta, GraphSnapshot};
+use crate::port::{GraphDelta, GraphSnapshot, LinkError};
+
+/// Deltas queued between two wakes. The Agent coalesces Graph changes (50 ms, P2-02), so
+/// this covers a UI thread stalled for several seconds.
+pub const DELTA_QUEUE: usize = 256;
+
+/// What the watch task queues.
+#[derive(Debug)]
+pub(super) enum WatchItem {
+    Delta(GraphDelta),
+    /// The watch failed; nothing follows.
+    Failed(LinkError),
+    /// The watch ended without an error; nothing follows.
+    Ended,
+}
 
 /// Applies `delta` (changed entities replace, removed ones go).
 pub(super) fn apply(graph: &mut GraphSnapshot, delta: GraphDelta) {
