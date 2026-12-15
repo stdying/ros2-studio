@@ -10,9 +10,10 @@
 //! |---|---|
 //! | [`task`] | [`Poster`], `Progress`, `spawn` (thread) and `spawn_async` (tokio), `Generation` and the two-level `ConnectionGeneration` / `RequestGeneration` |
 //! | [`wake`] | [`WakeQueue`]: bounded high-frequency queues that wake the service once |
+//! | [`pool`] | `ThreadPool` and [`pool::Job`]: worker pools (decoding) whose queue holds each job at most once |
 //! | [`clock`] | [`Clock`] for timers and time readings; `SystemClock` |
 //! | [`list`] | [`ListOps`] / [`list::run`]: the list change protocol; per-frame merging of sorted lists (`list::sorted`) and bounded append-only lists (`list::ring`) |
-//! | [`testing`] | `channel` / `pump`, `StrictList`, `temp_file`, `VirtualClock` |
+//! | [`testing`] | `channel` / `pump`, `StrictList`, `temp_file`, `VirtualClock`, `ManualExecutor` |
 //! | [`error`] | [`ErrorCode`], [`CodedError`], [`ErrorInfo`] |
 //!
 //! # Model, ports and the Broker
@@ -22,8 +23,8 @@
 //! | [`model`] | IDs, data sources, `MessageEnvelope`, time, Panels, Workspace, capabilities |
 //! | [`port`] | `RosLink`, `DataSource`, `RecordSink`, `PluginRuntime`, `WorkspaceStore` (§7.3) |
 //! | [`broker`] | The Service Broker (§5): registration, lifecycle, events, operations, streams, capabilities |
-//! | [`interfaces`] | Service interface traits: `ConnectionService`, `GraphService` |
-//! | [`services`] | Their built-in implementations; the Node / Topic list services (`services::graph`) |
+//! | [`interfaces`] | Service interface traits: `ConnectionService`, `GraphService`, `DataEngine` |
+//! | [`services`] | Their built-in implementations (`connection`, `graph` with the Node / Topic list services, `data`) |
 //!
 //! # Service conventions
 //!
@@ -56,6 +57,7 @@ pub mod error;
 pub mod interfaces;
 pub mod list;
 pub mod model;
+pub mod pool;
 pub mod port;
 pub mod services;
 pub mod task;

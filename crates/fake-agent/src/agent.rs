@@ -37,6 +37,7 @@ pub enum Call {
 
 struct Subscription {
     topic: String,
+    max_rate_hz: Option<f64>,
     sender: mpsc::Sender<Result<SubscriptionEvent, LinkError>>,
     /// Messages the full channel did not take since the last delivered batch.
     dropped: u64,
@@ -201,6 +202,19 @@ impl FakeAgent {
 
     pub fn subscriber_count(&self, topic: &str) -> usize {
         self.state().subscriptions.iter().filter(|s| s.topic == topic && !s.sender.is_closed()).count()
+    }
+
+    /// The `max_rate_hz` of each open subscription of `topic`.
+    pub fn subscription_rates(&self, topic: &str) -> Vec<Option<f64>> {
+        self.state().subscriptions.iter().filter(|s| s.topic == topic && !s.sender.is_closed()).map(|s| s.max_rate_hz).collect()
+    }
+
+    /// The Agent's send queues of `topic` drop `n` messages: the next batch reports them
+    /// (`dropped_since_last`).
+    pub fn drop_messages(&self, topic: &str, n: u64) {
+        for sub in self.state().subscriptions.iter_mut().filter(|s| s.topic == topic) {
+            sub.dropped += n;
+        }
     }
 
     // --- Types and Graph ---
@@ -518,7 +532,7 @@ impl RosLink for FakeAgent {
             });
             let (sender, receiver) = mpsc::channel(STREAM_CAPACITY);
             let _ = sender.try_send(Ok(SubscriptionEvent::Subscribed { type_name, qos: None, definition }));
-            state.subscriptions.push(Subscription { topic: request.topic, sender, dropped: 0 });
+            state.subscriptions.push(Subscription { topic: request.topic, max_rate_hz: request.max_rate_hz, sender, dropped: 0 });
             Ok(Box::new(ChannelStream(receiver)) as BoxStream<_>)
         })();
         Box::pin(async move { result })

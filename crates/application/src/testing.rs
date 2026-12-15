@@ -3,7 +3,8 @@
 //! - [`channel`] / [`pump`]: a channel in place of the UI thread's message loop;
 //! - [`StrictList`]: a list view that strictly checks the list change protocol;
 //! - [`temp_file`]: a file in its own temporary directory;
-//! - [`VirtualClock`]: a [`Clock`] whose time only moves when the test says so.
+//! - [`VirtualClock`]: a [`Clock`] whose time only moves when the test says so;
+//! - [`ManualExecutor`]: a pool [`Executor`] whose jobs run when the test says so.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::clock::{Clock, TimerFn, TimerId, TimerQueue};
 use crate::list::ListOps;
+use crate::pool::{run_job, Executor, Job};
 use crate::task::Poster;
 
 /// A [`Poster`] for tests: messages go into a channel the test thread reads.
@@ -261,5 +263,44 @@ mod tests {
         assert_eq!(clock.pending(), 1);
         assert_eq!(clock.advance(Duration::from_secs(5)), 1);
         assert_eq!(fired.lock().unwrap().last(), Some(&Duration::from_secs(15)));
+    }
+}
+
+/// An [`Executor`] for tests: jobs wait until [`run`](Self::run) runs them on the calling
+/// thread, so what a pool would do concurrently happens at a point the test chooses.
+#[derive(Default)]
+pub struct ManualExecutor {
+    jobs: Mutex<Vec<Arc<dyn Job>>>,
+}
+
+impl ManualExecutor {
+    pub fn new() -> Arc<ManualExecutor> {
+        Arc::default()
+    }
+
+    /// Runs queued jobs (and the jobs they queue) until none is left; returns how many runs.
+    pub fn run(self: &Arc<Self>) -> usize {
+        let mut runs = 0;
+        loop {
+            let jobs = std::mem::take(&mut *self.jobs.lock().unwrap_or_else(|e| e.into_inner()));
+            if jobs.is_empty() {
+                return runs;
+            }
+            for job in jobs {
+                run_job(self.as_ref(), job);
+                runs += 1;
+            }
+        }
+    }
+
+    /// Jobs waiting to run.
+    pub fn queued(&self) -> usize {
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+impl Executor for ManualExecutor {
+    fn execute(&self, job: Arc<dyn Job>) {
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(job);
     }
 }

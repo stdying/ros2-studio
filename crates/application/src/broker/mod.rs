@@ -47,7 +47,9 @@ pub use error::BrokerError;
 pub use event::{pattern_matches, Event, EventData, JsonEvent, OperationFinished, ServiceUnavailable};
 pub use service::{Interface, InterfaceId, Service, ServiceDescriptor, ServiceInfo, ServiceQuery, ServiceState, ServiceStats};
 pub use service_ref::ServiceRef;
-pub use stream::{StreamHandle, StreamInfo, StreamSender};
+#[cfg(test)]
+pub(crate) use stream::detached_stream;
+pub use stream::{Pushed, StreamHandle, StreamInfo, StreamSender};
 
 use self::registry::{Core, Target};
 use crate::clock::Clock;

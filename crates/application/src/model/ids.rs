@@ -90,6 +90,12 @@ numeric_id!(
     "stream"
 );
 numeric_id!(
+    /// An Agent subscription ConnectionService holds for the Data Engine: one topic of one
+    /// connection, opened again in every session.
+    TopicLinkId,
+    "link"
+);
+numeric_id!(
     /// An event subscription on the Broker.
     ListenerId,
     "listener"

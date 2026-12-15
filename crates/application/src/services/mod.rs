@@ -2,4 +2,5 @@
 //! another service's module (`cargo xtask check`: `service-isolation`).
 
 pub mod connection;
+pub mod data;
 pub mod graph;

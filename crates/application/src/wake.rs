@@ -57,19 +57,26 @@ impl<T> WakeQueue<T> {
 
     /// Adds an item from any thread; wakes the service if it is not woken yet.
     pub fn push(&self, item: T) {
-        let wake = {
+        self.push_counted(item);
+    }
+
+    /// [`push`](Self::push), telling whether the oldest item was dropped to make room.
+    pub fn push_counted(&self, item: T) -> bool {
+        let (wake, dropped) = {
             let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.items.len() == self.shared.capacity {
+            let full = state.items.len() == self.shared.capacity;
+            if full {
                 state.items.pop_front();
                 state.dropped += 1;
             }
             state.items.push_back(item);
-            !std::mem::replace(&mut state.woken, true)
+            (!std::mem::replace(&mut state.woken, true), full)
         };
         // Outside the lock: the wake function posts to another thread.
         if wake {
             (self.shared.wake)();
         }
+        dropped
     }
 
     /// Takes everything queued (on the service thread, in `tick()`); the next push wakes
@@ -121,7 +128,8 @@ mod tests {
     #[test]
     fn full_queues_drop_the_oldest_and_count() {
         let queue = WakeQueue::new(3, || {});
-        (1..=5).for_each(|i| queue.push(i));
+        let dropped: Vec<bool> = (1..=5).map(|i| queue.push_counted(i)).collect();
+        assert_eq!(dropped, [false, false, false, true, true]);
         assert_eq!(queue.drain(), Drained { items: vec![3, 4, 5], dropped: 2 });
         assert_eq!(queue.drain(), Drained { items: vec![], dropped: 0 });
     }

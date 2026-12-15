@@ -83,18 +83,54 @@ impl<T> Drop for StreamHandle<T> {
     }
 }
 
+/// What [`StreamSender::push`] did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pushed {
+    Queued,
+    /// Queued; the queue was full and its oldest item was dropped (DropOldest).
+    DroppedOldest,
+    /// The stream is closed; the item was dropped. Producers stop.
+    Closed,
+}
+
 impl<T> StreamSender<T> {
-    /// Queues an item (dropping the oldest when full); `false`, and the item is dropped,
-    /// once the stream is closed. Producers stop on `false`.
-    pub fn push(&self, item: T) -> bool {
+    /// Queues an item, dropping the oldest when full.
+    pub fn push(&self, item: T) -> Pushed {
         if !self.is_open() {
-            return false;
+            return Pushed::Closed;
         }
-        self.queue.push(item);
-        true
+        if self.queue.push_counted(item) {
+            Pushed::DroppedOldest
+        } else {
+            Pushed::Queued
+        }
+    }
+
+    /// Items waiting for the consumer.
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
     }
 
     pub fn is_open(&self) -> bool {
         self.open.load(Ordering::Acquire)
     }
+
+    /// Ends the stream from the producer's side (the data source went away): the consumer's
+    /// [`StreamHandle::is_open`] turns false, and the Broker no longer lists it.
+    pub fn close(&self) {
+        self.open.store(false, Ordering::Release);
+    }
+}
+
+/// A stream not registered with any Broker, for tests of producers.
+#[cfg(test)]
+pub(crate) fn detached_stream<T>(capacity: usize) -> (StreamHandle<T>, StreamSender<T>) {
+    let queue = WakeQueue::new(capacity, || {});
+    let open = Arc::new(AtomicBool::new(true));
+    let sender = StreamSender { queue: queue.clone(), open: Arc::clone(&open) };
+    (StreamHandle { id: crate::model::NumericId::from_raw(1), topic: String::new(), queue, open, core: Weak::new() }, sender)
 }

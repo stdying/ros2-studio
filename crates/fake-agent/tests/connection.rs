@@ -1,6 +1,6 @@
 //! ConnectionService with fake Agents (spec §13.4, §15.1 Integration): every state
-//! transition, backoff on a virtual clock, topic streams across reconnects, several
-//! Agents at once, and injected faults.
+//! transition, backoff on a virtual clock, topic streams (through the Data Engine) across
+//! reconnects, several Agents at once, and injected faults.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -14,11 +14,13 @@ use ros2studio_application::broker::{Broker, BrokerError, BrokerMsg, Interface, 
 use ros2studio_application::error::{CodedError, ErrorCode};
 use ros2studio_application::interfaces::connection::{
     ConnectionError, ConnectionMsg, ConnectionService, ConnectionState, ConnectionStateChanged, ConnectionTarget, SubscriptionFailed,
-    TopicRequest,
 };
+use ros2studio_application::interfaces::data::{DataEngine, DataError, StreamRequest};
 use ros2studio_application::model::{MessageEnvelope, NumericId, PanelInstanceId, Principal, Secret, SourceId};
+use ros2studio_application::pool::ThreadPool;
 use ros2studio_application::port::{LinkError, ProtocolVersion, RosLink};
 use ros2studio_application::services::connection::{backoff, descriptor, ConnectionDeps, ConnectionServiceImpl};
+use ros2studio_application::services::data::{self, DataDeps, DataEngineImpl, DataLimits};
 use ros2studio_application::task::Poster;
 use ros2studio_application::testing::VirtualClock;
 use ros2studio_domain::cdr::DecodedValue;
@@ -38,6 +40,7 @@ struct Harness {
     clock: Arc<VirtualClock>,
     broker: Broker,
     service: ServiceRef<dyn ConnectionService>,
+    data: ServiceRef<dyn DataEngine>,
     rx: Receiver<AppMsg>,
     post_wake: Arc<dyn Fn() + Send + Sync>,
     agents: Arc<Mutex<HashMap<String, FakeAgent>>>,
@@ -74,8 +77,12 @@ fn harness() -> Harness {
     };
     let mut broker = Broker::new(clock.clone(), poster(&tx, AppMsg::Broker));
     broker.register::<dyn ConnectionService>(descriptor(), Box::new(ConnectionServiceImpl::new(deps))).unwrap();
+    let decode = Arc::new(ThreadPool::new("decode", 2).unwrap());
+    let data_deps = DataDeps { clock: clock.clone(), decode, limits: DataLimits::default() };
+    broker.register::<dyn DataEngine>(data::descriptor(), Box::new(DataEngineImpl::new(data_deps))).unwrap();
     broker.start_all();
     let service = broker.get(&Principal::Builtin("test".into()), &<dyn ConnectionService>::id()).unwrap();
+    let data = broker.get(&Principal::Builtin("test".into()), &<dyn DataEngine>::id()).unwrap();
     let transitions: Rc<RefCell<Vec<(String, ConnectionState)>>> = Rc::default();
     let sink = Rc::clone(&transitions);
     broker.subscribe("connection.state_changed", move |e| {
@@ -86,7 +93,19 @@ fn harness() -> Harness {
     let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         let _ = wake_tx.lock().unwrap().send(AppMsg::Wake);
     });
-    Harness { _runtime: runtime, clock, broker, service, rx, post_wake, agents, transitions, streams: Vec::new(), received: Vec::new() }
+    Harness {
+        _runtime: runtime,
+        clock,
+        broker,
+        service,
+        data,
+        rx,
+        post_wake,
+        agents,
+        transitions,
+        streams: Vec::new(),
+        received: Vec::new(),
+    }
 }
 
 fn source(name: &str) -> SourceId {
@@ -127,6 +146,8 @@ impl Harness {
                 }
             }
         }
+        // A frame.
+        self.data.call(|s, _| s.tick()).unwrap();
     }
 
     /// Handles messages until `done` holds; fails after 10 s.
@@ -160,9 +181,15 @@ impl Harness {
         mine.into_iter().map(|(_, state)| state).collect()
     }
 
-    fn subscribe(&mut self, caller: &Principal, name: &str) -> Result<StreamHandle<Arc<MessageEnvelope>>, ConnectionError> {
-        let service: ServiceRef<dyn ConnectionService> = self.broker.get(caller, &<dyn ConnectionService>::id()).unwrap();
-        let request = TopicRequest { source: source(name), topic: "/chatter".into(), capacity: 64, wake: Arc::clone(&self.post_wake) };
+    fn subscribe(&mut self, caller: &Principal, name: &str) -> Result<StreamHandle<Arc<MessageEnvelope>>, DataError> {
+        let service: ServiceRef<dyn DataEngine> = self.broker.get(caller, &<dyn DataEngine>::id()).unwrap();
+        let request = StreamRequest {
+            source: source(name),
+            topic: "/chatter".into(),
+            max_rate_hz: None,
+            capacity: 64,
+            wake: Arc::clone(&self.post_wake),
+        };
         service.call(|s, caller| s.subscribe(caller, request)).unwrap()
     }
 
@@ -461,9 +488,66 @@ fn after_an_agent_restart_echo_resumes_once_the_topic_is_rediscovered() {
     agent.publish_json("/chatter", &json!({"data": "back"})).unwrap();
     h.pump_until("back", |h| !h.received.is_empty());
     assert_eq!(h.texts(), ["agent:r1: back"]);
-    let status = h.service.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
+    let status = h.data.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
     assert_eq!(status.error, None);
     assert_eq!(h.took("r1"), [Connecting, Syncing, Live, Reconnecting, Connecting, Syncing, Live]);
+}
+
+/// P2-04 leftover: a topic the Agent did not know after its restart is subscribed again as
+/// soon as the Graph shows it, without waiting for the backoff.
+#[test]
+fn a_topic_that_shows_up_again_is_subscribed_at_once() {
+    let mut h = harness();
+    let agent = h.agent("r1");
+    let failures = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&failures);
+    h.broker.subscribe("connection.subscription_failed", move |e| sink.borrow_mut().push(e.data::<SubscriptionFailed>().unwrap().clone()));
+    h.connect("r1", None);
+    h.echo("r1");
+    h.until_state("r1", Live);
+    wait_for_subscriber(&mut h, &agent);
+    agent.remove_topic("/chatter");
+    agent.drop_connections();
+    h.until_state("r1", Reconnecting);
+    h.clock.advance(Duration::from_secs(1));
+    h.until_state("r1", Live);
+    wait_for_watch(&mut h, &agent);
+    h.pump_until("the NOT_FOUND", |_| !failures.borrow().is_empty());
+    assert!(failures.borrow()[0].retrying);
+
+    // The Graph delta announcing the topic opens the link; the clock does not move.
+    agent.add_topic("/chatter", "std_msgs/msg/String", &["/talker"]).unwrap();
+    h.pump_until("the subscription", |_| agent.subscriber_count("/chatter") == 1);
+    agent.publish_json("/chatter", &json!({"data": "back at once"})).unwrap();
+    h.pump_until("the message", |h| !h.received.is_empty());
+    assert_eq!(h.texts(), ["agent:r1: back at once"]);
+    // The backoff's retry, when it comes, leaves the open link alone.
+    h.clock.advance(Duration::from_secs(1));
+    h.settle();
+    assert_eq!((agent.subscriber_count("/chatter"), failures.borrow().len()), (1, 1));
+}
+
+/// Only links the Agent did not know are retried when the Graph changes: one refused for a
+/// limit keeps its backoff, however often its topic changes.
+#[test]
+fn graph_changes_do_not_skip_the_backoff_of_other_failures() {
+    let mut h = harness();
+    let agent = h.agent("r1");
+    agent.fail_next(Call::Subscribe, LinkError::ResourceExhausted);
+    let failures = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&failures);
+    h.broker.subscribe("connection.subscription_failed", move |e| sink.borrow_mut().push(e.data::<SubscriptionFailed>().unwrap().clone()));
+    h.connect("r1", None);
+    h.echo("r1");
+    h.until_state("r1", Live);
+    wait_for_watch(&mut h, &agent);
+    h.pump_until("the refusal", |_| !failures.borrow().is_empty());
+    agent.add_node("/talker2");
+    agent.add_topic("/chatter", "std_msgs/msg/String", &["/talker", "/talker2"]).unwrap();
+    h.settle();
+    assert_eq!(agent.subscriber_count("/chatter"), 0, "the topic changed, the backoff holds");
+    h.clock.advance(Duration::from_secs(1));
+    h.pump_until("the retry after the backoff", |_| agent.subscriber_count("/chatter") == 1);
 }
 
 /// A topic never subscribed is refused for good when unknown: a typo does not retry forever.
@@ -535,10 +619,10 @@ fn bad_cdr_and_out_of_order_messages_do_not_stop_the_stream() {
     agent.publish_with_sequence("/chatter", late, 9);
     h.pump_until("two messages", |h| h.received.len() == 2);
     let sequences: Vec<_> = h.received.iter().map(|m| m.sequence).collect();
-    assert_eq!(sequences, [Some(10), Some(9)], "delivered as received; ordering is the Data Engine's job");
+    assert_eq!(sequences, [Some(10), Some(9)], "delivered as received, in order per subscription");
     assert_eq!(h.texts(), ["agent:r1: new", "agent:r1: late"]);
-    let status = h.service.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
-    assert_eq!((status.undecodable, status.error), (1, None));
+    let status = h.data.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
+    assert_eq!((status.stats.undecodable, status.error), (1, None));
     assert_eq!(h.state("r1"), Live);
 }
 
@@ -556,7 +640,7 @@ fn refused_subscriptions() {
     h.pump_until("the refusal", |_| !failures.borrow().is_empty());
     assert_eq!(failures.borrow()[0].error.code, ErrorCode::PermissionDenied);
     assert!(!failures.borrow()[0].retrying);
-    let status = h.service.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
+    let status = h.data.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
     assert_eq!(status.error.unwrap().code, ErrorCode::PermissionDenied);
     // The connection is unaffected.
     h.settle();
@@ -565,7 +649,7 @@ fn refused_subscriptions() {
     // The Broker refuses a Panel without `data.read` before anything reaches the Agent.
     let panel = Principal::Panel(PanelInstanceId::from_raw(1));
     let err = h.subscribe(&panel, "r1").unwrap_err();
-    assert!(matches!(err, ConnectionError::Broker(BrokerError::PermissionDenied { .. })), "{err:?}");
+    assert!(matches!(err, DataError::Broker(BrokerError::PermissionDenied { .. })), "{err:?}");
     // Unknown sources and duplicate connections.
     let err = h.service.call(|s, _| s.connect(ConnectionTarget { source_id: source("r1"), address: "r1".into(), token: None })).unwrap();
     assert!(matches!(err, Err(ConnectionError::AlreadyExists(_))));
@@ -626,12 +710,12 @@ fn a_subscription_refused_for_a_limit_leaves_the_connection_alone() {
     h.settle();
     assert_eq!(h.took("r1"), [Connecting, Syncing, Live]);
     assert_eq!(agent.sessions(), 1);
-    let status = h.service.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
+    let status = h.data.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
     assert_eq!(status.error.unwrap().code, ErrorCode::ResourceExhausted);
     // A limit is a passing reason: the stream is tried again after the backoff, alone.
     h.clock.advance(Duration::from_secs(1));
     h.pump_until("the retried subscription", |_| agent.subscriber_count("/chatter") == 1);
-    let status = h.service.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
+    let status = h.data.call(|s, _| s.stream_status(h.streams[0].id())).unwrap().unwrap();
     assert_eq!(status.error, None);
     agent.publish_json("/chatter", &json!({"data": "after the retry"})).unwrap();
     h.pump_until("the message", |h| !h.received.is_empty());

@@ -541,7 +541,8 @@ impl Core {
     }
 
     pub(super) fn streams(&self) -> Vec<StreamInfo> {
-        let mut out: Vec<StreamInfo> = self.streams.borrow().values().map(|s| s.info.clone()).collect();
+        let mut out: Vec<StreamInfo> =
+            self.streams.borrow().values().filter(|s| s.open.load(Ordering::Acquire)).map(|s| s.info.clone()).collect();
         out.sort_by_key(|s| s.id);
         out
     }

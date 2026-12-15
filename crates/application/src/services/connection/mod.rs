@@ -1,25 +1,28 @@
 //! ConnectionService: the Agent connections and their state machines (spec §13.4).
 //!
-//! Background work (`hello`, Graph, heartbeats, topic streams) runs on the tokio runtime;
+//! Background work (`hello`, Graph, heartbeats, topic links) runs on the tokio runtime;
 //! results come back as [`ConnectionMsg`]s, stamped with the connection and request
-//! generations they were started under (spec §7.2), and are dropped when stale.
+//! generations they were started under (spec §7.2), and are dropped when stale. Topic data
+//! goes from the link's task straight to the Data Engine's sink ([`stream`]).
 
 mod graph;
 mod stream;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::broker::{Caller, Interface, Service, ServiceContext, ServiceDescriptor, StreamHandle};
+use tokio_util::sync::CancellationToken;
+
+use crate::broker::{Caller, Interface, Service, ServiceContext, ServiceDescriptor};
 use crate::clock::{post_after, Clock, TimerId};
-use crate::error::ErrorInfo;
+use crate::error::{ErrorCode, ErrorInfo};
 use crate::interfaces::connection::{
     ConnectionError, ConnectionInfo, ConnectionMsg, ConnectionRemoved, ConnectionService, ConnectionState, ConnectionStateChanged,
-    ConnectionTarget, GraphChanged, LinkFactory, Msg, SubscriptionFailed, TopicRequest, TopicStreamStatus,
+    ConnectionTarget, GraphChanged, LinkFactory, Msg, SubscriptionFailed, TopicLinkRequest, TopicLinkStatus,
 };
-use crate::model::{MessageEnvelope, Provider, ServiceId, SourceId, StreamId};
+use crate::model::{Capability, IdAllocator, Provider, ServiceId, SourceId, TopicLinkId};
 use crate::port::{GraphSnapshot, HeartbeatSample, Hello, LinkError, RosLink, Welcome, PROTOCOL_VERSION};
 use crate::task::{spawn_async, ConnectionGeneration, Poster, RequestGeneration, Stamp};
 use crate::wake::WakeQueue;
@@ -67,7 +70,8 @@ pub struct ConnectionServiceImpl {
     deps: ConnectionDeps,
     ctx: Option<ServiceContext>,
     connections: BTreeMap<SourceId, Connection>,
-    streams: Vec<TopicStream>,
+    links: BTreeMap<TopicLinkId, TopicLink>,
+    link_ids: IdAllocator<TopicLinkId>,
 }
 
 struct Connection {
@@ -84,7 +88,7 @@ struct Connection {
     graph_request: RequestGeneration,
     graph_stamp: Option<Stamp>,
     heartbeat: RequestGeneration,
-    /// The topic streams of this session.
+    /// The topic links' streams of this session.
     streams: RequestGeneration,
     streams_stamp: Option<Stamp>,
     /// The retry or the next heartbeat.
@@ -105,12 +109,16 @@ struct Connection {
     resync_failed: bool,
 }
 
-struct TopicStream {
-    id: StreamId,
+struct TopicLink {
     source: SourceId,
     topic: String,
+    max_rate_hz: Option<f64>,
     gate: Arc<Gate>,
-    /// Why the stream stopped. A refusal (permission, unknown topic) stays; a passing
+    /// Counts the streams opened (see `TopicDelivery::epoch`).
+    epoch: u64,
+    /// Cancels the running stream.
+    cancel: Option<CancellationToken>,
+    /// Why the link stopped. A refusal (permission, unknown topic) stays; a passing
     /// failure (`transient`) is retried within the session and cleared by the next one.
     error: Option<ErrorInfo>,
     transient: bool,
@@ -120,9 +128,19 @@ struct TopicStream {
     subscribed_once: Arc<AtomicBool>,
 }
 
+impl TopicLink {
+    /// Stops the running stream, if any; its sink gets nothing more from it.
+    fn stop(&mut self) {
+        self.gate.close();
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+    }
+}
+
 impl ConnectionServiceImpl {
     pub fn new(deps: ConnectionDeps) -> ConnectionServiceImpl {
-        ConnectionServiceImpl { deps, ctx: None, connections: BTreeMap::new(), streams: Vec::new() }
+        ConnectionServiceImpl { deps, ctx: None, connections: BTreeMap::new(), links: BTreeMap::new(), link_ids: IdAllocator::new() }
     }
 
     fn info(connection: &Connection) -> ConnectionInfo {
@@ -138,17 +156,13 @@ impl ConnectionServiceImpl {
             generation: connection.generation.current(),
         }
     }
-
-    fn prune_streams(&mut self) {
-        self.streams.retain(|s| s.gate.is_open());
-    }
 }
 
 /// The service's operations on one connection, with what they need besides it.
 struct Machine<'a> {
     deps: &'a ConnectionDeps,
     ctx: Option<&'a ServiceContext>,
-    streams: &'a mut Vec<TopicStream>,
+    links: &'a mut BTreeMap<TopicLinkId, TopicLink>,
 }
 
 impl Machine<'_> {
@@ -172,8 +186,8 @@ impl Machine<'_> {
     }
 
     /// Ends the session's work without a new generation: requests are cancelled and the
-    /// topic streams let nothing through until the next session opens them.
-    fn end_session(&self, c: &mut Connection) {
+    /// topic links let nothing through until the next session opens them.
+    fn end_session(&mut self, c: &mut Connection) {
         self.cancel_timer(c);
         c.hello.cancel();
         c.graph_request.cancel();
@@ -182,15 +196,15 @@ impl Machine<'_> {
         c.heartbeat.cancel();
         c.streams.cancel();
         c.streams_stamp = None;
-        for s in self.streams.iter().filter(|s| s.source == c.target.source_id) {
-            s.gate.close();
+        for link in self.links.values_mut().filter(|l| l.source == c.target.source_id) {
+            link.stop();
         }
         // The offset belongs to the session: none is known until the next one measures it.
         c.clock_offset_known = false;
     }
 
     /// `Connecting` under a new connection generation.
-    fn attempt(&self, c: &mut Connection) {
+    fn attempt(&mut self, c: &mut Connection) {
         self.end_session(c);
         c.generation.bump();
         c.retry_in = None;
@@ -215,7 +229,7 @@ impl Machine<'_> {
 
     /// A session failed or broke: `Incompatible` / `Unauthorized`, or `Reconnecting` with
     /// the next backoff delay.
-    fn fail(&self, c: &mut Connection, error: LinkError) {
+    fn fail(&mut self, c: &mut Connection, error: LinkError) {
         self.end_session(c);
         let info = ErrorInfo::from(error.clone());
         match error {
@@ -241,22 +255,44 @@ impl Machine<'_> {
         self.fetch_graph(c);
         self.heartbeat(c);
         c.streams_stamp = Some(c.streams.bump(&c.generation));
-        // The topic streams start with the first heartbeat (`heartbeat_received`).
+        // The topic links start with the first heartbeat (`heartbeat_received`).
     }
 
-    /// Opens the session's topic streams, skipping those that failed or whose consumer is
-    /// gone (and forgetting the latter).
+    /// Opens the session's topic links, skipping those refused for good.
     fn start_streams(&mut self, c: &Connection) {
-        self.streams.retain(|s| s.gate.is_open());
-        let source = c.target.source_id.clone();
-        // A new session tries again what failed for a passing reason.
-        for s in self.streams.iter_mut().filter(|s| s.source == source && s.transient) {
-            (s.error, s.transient, s.failures) = (None, false, 0);
-        }
-        for i in 0..self.streams.len() {
-            if self.streams[i].source == source && self.streams[i].error.is_none() {
-                self.start_stream(c, i);
+        let source = &c.target.source_id;
+        let ids: Vec<TopicLinkId> = self.links.iter().filter(|(_, l)| l.source == *source).map(|(id, _)| *id).collect();
+        for id in ids {
+            let link = self.links.get_mut(&id).expect("listed above");
+            // A new session tries again what failed for a passing reason.
+            if link.transient {
+                (link.error, link.transient, link.failures) = (None, false, 0);
             }
+            if link.error.is_none() {
+                self.start_stream(c, id);
+            }
+        }
+    }
+
+    /// Links that failed because the Agent did not know their topic (yet: it restarted) and
+    /// whose topic is in the Graph now are opened at once instead of after their backoff.
+    /// Other passing failures (limits, deadlines) keep their backoff.
+    fn retry_appeared(&mut self, c: &Connection, appeared: &BTreeSet<&str>) {
+        if c.streams_stamp.is_none() || !c.clock_offset_known {
+            return;
+        }
+        let source = &c.target.source_id;
+        let due: Vec<TopicLinkId> = self
+            .links
+            .iter()
+            .filter(|(_, l)| {
+                let not_found = l.error.as_ref().is_some_and(|e| e.code == ErrorCode::NotFound);
+                l.source == *source && l.transient && not_found && appeared.contains(l.topic.as_str())
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            self.stream_retry(c, id, None);
         }
     }
 
@@ -293,8 +329,10 @@ impl Machine<'_> {
 
     /// `Live` once the snapshot is in; Graph changes follow from its cursor, through a
     /// bounded queue that wakes the service once ([`graph`]).
-    fn graph_received(&self, c: &mut Connection, snapshot: GraphSnapshot) {
+    fn graph_received(&mut self, c: &mut Connection, snapshot: GraphSnapshot) {
         let cursor = snapshot.cursor;
+        let present: BTreeSet<&str> = snapshot.topics.iter().map(|t| t.name.as_str()).collect();
+        self.retry_appeared(c, &present);
         c.graph = Some(Arc::new(snapshot));
         let Some(stamp) = c.graph_stamp else { return };
         let (post, source) = (Arc::clone(&self.deps.post), c.target.source_id.clone());
@@ -339,10 +377,12 @@ impl Machine<'_> {
     fn graph_woken(&mut self, c: &mut Connection) {
         let Some(drained) = c.graph_queue.as_ref().map(WakeQueue::drain) else { return };
         let (mut applied, mut end) = (false, None);
+        let mut appeared = BTreeSet::new();
         for item in drained.items {
             match item {
                 WatchItem::Delta(delta) => {
                     if let (0, Some(graph)) = (drained.dropped, c.graph.as_mut()) {
+                        appeared.extend(delta.topics_changed.iter().map(|t| t.name.clone()));
                         graph::apply(Arc::make_mut(graph), delta);
                         applied = true;
                     }
@@ -363,6 +403,7 @@ impl Machine<'_> {
                 (c.resync_failed, c.attempts) = (false, 0);
             }
             self.graph_changed(c);
+            self.retry_appeared(c, &appeared.iter().map(String::as_str).collect());
         }
         match end {
             Some(LinkError::ResyncRequired) => self.resync(c),
@@ -398,33 +439,39 @@ impl Machine<'_> {
         c.timer = Some(post_after(self.deps.clock.as_ref(), interval, Arc::clone(&self.deps.post), msg));
     }
 
-    /// Opens topic stream `index` on the session.
-    fn start_stream(&self, c: &Connection, index: usize) {
+    /// Opens (or reopens) topic link `id` on the session, as a new epoch.
+    fn start_stream(&mut self, c: &Connection, id: TopicLinkId) {
         let Some(stamp) = c.streams_stamp else { return };
-        let topic = &self.streams[index];
-        if !topic.gate.is_open() {
-            return;
-        }
-        topic.gate.open(stamp);
+        let Some(link) = self.links.get_mut(&id) else { return };
+        link.stop();
+        link.epoch += 1;
+        let epoch = link.epoch;
+        link.gate.open(stamp, epoch);
+        let token = c.streams.token().child_token();
+        link.cancel = Some(token.clone());
         let task = StreamTask {
             link: Arc::clone(&c.link),
-            source: c.target.source_id.clone(),
-            topic: topic.topic.clone(),
+            topic: link.topic.clone(),
+            max_rate_hz: link.max_rate_hz,
             stamp,
-            gate: Arc::clone(&topic.gate),
+            epoch,
+            gate: Arc::clone(&link.gate),
             clock_offset_ns: Arc::clone(&c.clock_offset_ns),
-            subscribed_once: Arc::clone(&topic.subscribed_once),
+            subscribed_once: Arc::clone(&link.subscribed_once),
         };
-        let (token, post, source, stream) =
-            (c.streams.token().child_token(), Arc::clone(&self.deps.post), c.target.source_id.clone(), topic.id);
+        let (post, source) = (Arc::clone(&self.deps.post), c.target.source_id.clone());
         self.deps.runtime.spawn(async move {
-            if let Some(Err(error)) = token.run_until_cancelled(task.run()).await {
-                post(ConnectionMsg::from(Msg::StreamEnded { source, stamp, stream, error }));
+            if let Some(error) = token.run_until_cancelled(task.run()).await {
+                post(ConnectionMsg::from(Msg::StreamEnded { source, stamp, link: id, epoch, error }));
             }
         });
     }
 
-    fn stream_ended(&mut self, c: &mut Connection, stream: StreamId, error: LinkError) {
+    fn stream_ended(&mut self, c: &mut Connection, id: TopicLinkId, epoch: u64, error: LinkError) {
+        // The end of a stream already replaced (a new rate, a retry) changes nothing.
+        if self.links.get(&id).is_none_or(|l| l.epoch != epoch || l.cancel.is_none()) {
+            return;
+        }
         // The connection or session is gone: the whole connection fails and retries.
         if matches!(error, LinkError::Unavailable | LinkError::Unauthenticated | LinkError::Incompatible { .. }) {
             return self.fail(c, error);
@@ -434,7 +481,7 @@ impl Machine<'_> {
         // (permission, unknown topic, bad request) stays; anything else (a limit such as the
         // number of subscriptions, a deadline, an Agent error) is retried with backoff.
         let Some(stamp) = c.streams_stamp else { return };
-        if let Some(s) = self.streams.iter_mut().find(|s| s.id == stream) {
+        if let Some(s) = self.links.get_mut(&id) {
             // A topic subscribed before and now unknown: the Agent most likely restarted and has
             // not discovered it again yet, so it is retried as well.
             let refused = match error {
@@ -444,28 +491,34 @@ impl Machine<'_> {
             };
             let transient = !refused;
             let info = ErrorInfo::from(error);
-            s.gate.close();
+            s.stop();
             s.error = Some(info.clone());
             s.transient = transient;
             if transient {
                 s.failures += 1;
-                let msg = ConnectionMsg::from(Msg::StreamRetry { source: c.target.source_id.clone(), stamp, stream });
-                // Not cancelled: a retry of an ended session is dropped by its stamp.
+                let msg = ConnectionMsg::from(Msg::StreamRetry { source: c.target.source_id.clone(), stamp, link: id, epoch });
+                // Not cancelled: a retry of an ended session is dropped by its stamp, one of an
+                // earlier failure by its epoch.
                 let _ = post_after(self.deps.clock.as_ref(), backoff(s.failures), Arc::clone(&self.deps.post), msg);
             }
             if let Some(ctx) = self.ctx {
-                ctx.emit(SubscriptionFailed { source: s.source.clone(), stream, topic: s.topic.clone(), error: info, retrying: transient });
+                ctx.emit(SubscriptionFailed {
+                    source: s.source.clone(),
+                    link: id,
+                    topic: s.topic.clone(),
+                    error: info,
+                    retrying: transient,
+                });
             }
         }
     }
 
-    /// A transiently failed stream is due: open it again if the session is still the same.
-    fn stream_retry(&mut self, c: &Connection, stream: StreamId) {
-        self.streams.retain(|s| s.gate.is_open());
-        let Some(index) = self.streams.iter().position(|s| s.id == stream && s.transient) else { return };
-        self.streams[index].error = None;
-        self.streams[index].transient = false;
-        self.start_stream(c, index);
+    /// A transiently failed link is due: open it again if the session is still the same and
+    /// it has not been reopened since `epoch` failed (`None`: reopen now).
+    fn stream_retry(&mut self, c: &Connection, id: TopicLinkId, epoch: Option<u64>) {
+        let Some(link) = self.links.get_mut(&id).filter(|l| l.transient && epoch.is_none_or(|e| e == l.epoch)) else { return };
+        (link.error, link.transient) = (None, false);
+        self.start_stream(c, id);
     }
 }
 
@@ -518,17 +571,17 @@ impl ConnectionService for ConnectionServiceImpl {
     }
 
     fn reconnect(&mut self, source: &SourceId) -> Result<(), ConnectionError> {
-        let Self { deps, ctx, connections, streams } = self;
+        let Self { deps, ctx, connections, links, .. } = self;
         let c = connections.get_mut(source).ok_or_else(|| ConnectionError::UnknownSource(source.clone()))?;
         (c.attempts, c.resync_failed) = (0, false);
-        Machine { deps, ctx: ctx.as_ref(), streams }.attempt(c);
+        Machine { deps, ctx: ctx.as_ref(), links }.attempt(c);
         Ok(())
     }
 
     fn disconnect(&mut self, source: &SourceId) -> Result<(), ConnectionError> {
-        let Self { deps, ctx, connections, streams } = self;
+        let Self { deps, ctx, connections, links, .. } = self;
         let c = connections.get_mut(source).ok_or_else(|| ConnectionError::UnknownSource(source.clone()))?;
-        let machine = Machine { deps, ctx: ctx.as_ref(), streams };
+        let mut machine = Machine { deps, ctx: ctx.as_ref(), links };
         machine.end_session(c);
         c.retry_in = None;
         machine.transition(c, ConnectionState::Disconnected, None);
@@ -538,7 +591,7 @@ impl ConnectionService for ConnectionServiceImpl {
     fn remove(&mut self, source: &SourceId) -> Result<(), ConnectionError> {
         self.disconnect(source)?;
         self.connections.remove(source);
-        self.streams.retain(|s| s.source != *source);
+        self.links.retain(|_, l| l.source != *source);
         if let Some(ctx) = &self.ctx {
             ctx.emit(ConnectionRemoved { source: source.clone() });
         }
@@ -557,50 +610,75 @@ impl ConnectionService for ConnectionServiceImpl {
         self.connections.get(source)?.graph.clone()
     }
 
-    fn subscribe(&mut self, caller: &Caller, request: TopicRequest) -> Result<StreamHandle<Arc<MessageEnvelope>>, ConnectionError> {
-        self.prune_streams();
+    fn open_topic(&mut self, caller: &Caller, request: TopicLinkRequest) -> Result<TopicLinkId, ConnectionError> {
         if !self.connections.contains_key(&request.source) {
             return Err(ConnectionError::UnknownSource(request.source));
         }
-        let ctx = self.ctx.as_ref().ok_or_else(|| ConnectionError::UnknownSource(request.source.clone()))?;
-        let wake = Arc::clone(&request.wake);
-        let (handle, sender) = ctx
-            .open_stream::<Arc<MessageEnvelope>>(caller, &request.topic, request.capacity, move || wake())
-            .map_err(ConnectionError::Broker)?;
-        self.streams.push(TopicStream {
-            id: handle.id(),
-            source: request.source.clone(),
-            topic: request.topic,
-            gate: Arc::new(Gate::new(sender)),
-            error: None,
-            transient: false,
-            failures: 0,
-            subscribed_once: Arc::new(AtomicBool::new(false)),
-        });
-        let Self { deps, ctx, connections, streams } = self;
+        caller.require(&Capability::DataRead(request.topic.clone())).map_err(ConnectionError::Broker)?;
+        let id = self.link_ids.allocate();
+        self.links.insert(
+            id,
+            TopicLink {
+                source: request.source.clone(),
+                topic: request.topic,
+                max_rate_hz: request.max_rate_hz,
+                gate: Arc::new(Gate::new(request.sink)),
+                epoch: 0,
+                cancel: None,
+                error: None,
+                transient: false,
+                failures: 0,
+                subscribed_once: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        let Self { deps, ctx, connections, links, .. } = self;
         let c = &connections[&request.source];
         if c.state.has_session() && c.clock_offset_known {
-            let index = streams.len() - 1;
-            Machine { deps, ctx: ctx.as_ref(), streams }.start_stream(c, index);
+            Machine { deps, ctx: ctx.as_ref(), links }.start_stream(c, id);
         }
-        Ok(handle)
+        Ok(id)
     }
 
-    fn stream_status(&self, stream: StreamId) -> Option<TopicStreamStatus> {
-        let s = self.streams.iter().find(|s| s.id == stream)?;
-        Some(TopicStreamStatus {
-            source: s.source.clone(),
-            topic: s.topic.clone(),
-            undecodable: s.gate.undecodable.load(Ordering::Relaxed),
-            error: s.error.clone(),
+    fn set_topic_rate(&mut self, id: TopicLinkId, max_rate_hz: Option<f64>) -> Result<(), ConnectionError> {
+        let link = self.links.get_mut(&id).ok_or(ConnectionError::UnknownLink(id))?;
+        if link.max_rate_hz == max_rate_hz {
+            return Ok(());
+        }
+        link.max_rate_hz = max_rate_hz;
+        // Only a running stream is subscribed again; a stopped one takes the rate when it opens.
+        if link.cancel.is_none() {
+            return Ok(());
+        }
+        let source = link.source.clone();
+        let Self { deps, ctx, connections, links, .. } = self;
+        if let Some(c) = connections.get(&source) {
+            Machine { deps, ctx: ctx.as_ref(), links }.start_stream(c, id);
+        }
+        Ok(())
+    }
+
+    fn close_topic(&mut self, id: TopicLinkId) {
+        if let Some(mut link) = self.links.remove(&id) {
+            link.stop();
+        }
+    }
+
+    fn topic_status(&self, id: TopicLinkId) -> Option<TopicLinkStatus> {
+        let link = self.links.get(&id)?;
+        Some(TopicLinkStatus {
+            source: link.source.clone(),
+            topic: link.topic.clone(),
+            max_rate_hz: link.max_rate_hz,
+            error: link.error.clone(),
+            retrying: link.transient,
         })
     }
 
     fn handle(&mut self, msg: ConnectionMsg) {
         let msg = *msg.0;
-        let Self { deps, ctx, connections, streams } = self;
+        let Self { deps, ctx, connections, links, .. } = self;
         let Some(c) = connections.get_mut(msg.source()) else { return };
-        let mut machine = Machine { deps, ctx: ctx.as_ref(), streams };
+        let mut machine = Machine { deps, ctx: ctx.as_ref(), links };
         match msg {
             Msg::Hello { stamp, result, .. } => {
                 if !c.hello.is_current(&c.generation, stamp) || c.state != ConnectionState::Connecting {
@@ -653,14 +731,14 @@ impl ConnectionService for ConnectionServiceImpl {
                     machine.attempt(c);
                 }
             }
-            Msg::StreamEnded { stamp, stream, error, .. } => {
+            Msg::StreamEnded { stamp, link, epoch, error, .. } => {
                 if c.streams_stamp == Some(stamp) && c.state.has_session() {
-                    machine.stream_ended(c, stream, error);
+                    machine.stream_ended(c, link, epoch, error);
                 }
             }
-            Msg::StreamRetry { stamp, stream, .. } => {
+            Msg::StreamRetry { stamp, link, epoch, .. } => {
                 if c.streams_stamp == Some(stamp) && c.state.has_session() {
-                    machine.stream_retry(c, stream);
+                    machine.stream_retry(c, link, Some(epoch));
                 }
             }
         }

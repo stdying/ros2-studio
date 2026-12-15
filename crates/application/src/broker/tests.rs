@@ -495,9 +495,9 @@ fn streams_are_handed_out_after_a_data_read_check() {
     );
     // The data goes straight from sender (another thread) to handle.
     std::thread::spawn(move || {
-        for i in 0..6 {
-            assert!(sender.push(i));
-        }
+        let pushed: Vec<Pushed> = (0..6).map(|i| sender.push(i)).collect();
+        assert_eq!(pushed[..4], [Pushed::Queued; 4]);
+        assert_eq!(pushed[4..], [Pushed::DroppedOldest; 2]);
         sender
     })
     .join()
@@ -506,7 +506,7 @@ fn streams_are_handed_out_after_a_data_read_check() {
         assert_eq!((drained.items, drained.dropped), (vec![2, 3, 4, 5], 2));
         // Dropping the handle closes the stream; the producer sees it.
         drop(handle);
-        assert!(!sender.push(6));
+        assert_eq!(sender.push(6), Pushed::Closed);
     })
     .unwrap();
     assert!(f.broker.streams().is_empty());
@@ -514,7 +514,7 @@ fn streams_are_handed_out_after_a_data_read_check() {
     // Revoking the owner's capabilities closes its streams.
     let (handle, sender) = open("/robot1/odom").unwrap();
     f.broker.revoke(&panel(1));
-    assert!(!handle.is_open() && !sender.push(1));
+    assert!(!handle.is_open() && sender.push(1) == Pushed::Closed);
     assert!(f.broker.streams().is_empty());
 }
 

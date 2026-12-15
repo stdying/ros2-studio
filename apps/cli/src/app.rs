@@ -15,11 +15,13 @@ use ros2studio_application::broker::{Broker, BrokerMsg, Interface, ServiceRef, S
 use ros2studio_application::clock::{Clock, SystemClock};
 use ros2studio_application::interfaces::connection::{
     ConnectionMsg, ConnectionService, ConnectionState, ConnectionStateChanged, ConnectionTarget, LinkFactory, SubscriptionFailed,
-    TopicRequest,
 };
+use ros2studio_application::interfaces::data::{DataEngine, StreamRequest};
 use ros2studio_application::model::{MessageEnvelope, Principal, Secret, SourceId};
+use ros2studio_application::pool::ThreadPool;
 use ros2studio_application::port::RosLink;
 use ros2studio_application::services::connection::{descriptor, ConnectionDeps, ConnectionServiceImpl};
+use ros2studio_application::services::data::{self, DataDeps, DataEngineImpl, DataLimits};
 use ros2studio_application::task::Poster;
 use ros2studio_fake_agent::{FakeAgent, Script};
 
@@ -39,6 +41,12 @@ enum AppMsg {
 
 /// Messages a topic stream buffers between two frames.
 const STREAM_CAPACITY: usize = 1000;
+
+/// The main loop's frame: the Data Engine's `tick` runs at least this often.
+const FRAME: Duration = Duration::from_millis(100);
+
+/// Decode pool threads.
+const DECODE_THREADS: usize = 2;
 
 fn poster<M: Send + 'static>(tx: &mpsc::Sender<AppMsg>, wrap: fn(M) -> AppMsg) -> Poster<M> {
     let tx = Mutex::new(tx.clone());
@@ -82,17 +90,23 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, CliError> {
     let mut broker = Broker::new(clock.clone(), poster(&tx, AppMsg::Broker));
     let deps = ConnectionDeps {
         runtime: runtime.handle().clone(),
-        clock,
+        clock: clock.clone(),
         post: poster(&tx, AppMsg::Connection),
         links,
         client_id: format!("ros2studio-cli/{}", env!("CARGO_PKG_VERSION")),
     };
     let service = Box::new(ConnectionServiceImpl::new(deps));
     broker.register::<dyn ConnectionService>(descriptor(), service).map_err(|e| CliError::setup("broker", e))?;
+    let decode = ThreadPool::new("decode", DECODE_THREADS).map_err(|e| CliError::io("decode pool", &e))?;
+    let data_deps = DataDeps { clock, decode: Arc::new(decode), limits: DataLimits::default() };
+    broker
+        .register::<dyn DataEngine>(data::descriptor(), Box::new(DataEngineImpl::new(data_deps)))
+        .map_err(|e| CliError::setup("broker", e))?;
     broker.start_all();
     let cli = Principal::Builtin("cli".into());
     let connections: ServiceRef<dyn ConnectionService> =
         broker.get(&cli, &<dyn ConnectionService>::id()).map_err(|e| CliError::setup("broker", e))?;
+    let data: ServiceRef<dyn DataEngine> = broker.get(&cli, &<dyn DataEngine>::id()).map_err(|e| CliError::setup("broker", e))?;
 
     // State changes go to stderr, so stdout carries only data.
     broker.subscribe("connection.state_changed", |event| {
@@ -137,15 +151,16 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, CliError> {
         let sources: Vec<SourceId> =
             connections.call(|s, _| s.connections().into_iter().map(|c| c.source_id).collect()).unwrap_or_default();
         for source in sources {
-            let request = TopicRequest { source, topic: topic.clone(), capacity: STREAM_CAPACITY, wake: Arc::clone(&wake) };
-            let stream = connections.call(|s, caller| s.subscribe(caller, request)).map_err(|e| CliError::setup("broker", e))?;
+            let request =
+                StreamRequest { source, topic: topic.clone(), max_rate_hz: None, capacity: STREAM_CAPACITY, wake: Arc::clone(&wake) };
+            let stream = data.call(|s, caller| s.subscribe(caller, request)).map_err(|e| CliError::setup("broker", e))?;
             streams.push(stream.map_err(|e| CliError::setup(topic.clone(), e))?);
         }
     }
     drop(tx);
 
     let several = args.fakes.len() + args.agents.len() > 1;
-    let mut main = MainLoop { broker, connections, rx, streams, wake_pending, printed: 0, refused, several };
+    let mut main = MainLoop { broker, connections, data, rx, streams, wake_pending, printed: 0, refused, several };
     Ok(main.run(&args.command))
 }
 
@@ -160,6 +175,7 @@ fn load_fake(path: &Path) -> Result<(String, FakeAgent, Script), CliError> {
 struct MainLoop {
     broker: Broker,
     connections: ServiceRef<dyn ConnectionService>,
+    data: ServiceRef<dyn DataEngine>,
     rx: Receiver<AppMsg>,
     streams: Vec<StreamHandle<Arc<MessageEnvelope>>>,
     wake_pending: Arc<AtomicBool>,
@@ -174,7 +190,7 @@ impl MainLoop {
             if let Some(code) = self.done(command) {
                 return code;
             }
-            match self.rx.recv_timeout(Duration::from_millis(100)) {
+            match self.rx.recv_timeout(FRAME) {
                 Ok(AppMsg::Broker(msg)) => self.broker.handle(msg),
                 Ok(AppMsg::Connection(msg)) => {
                     let _ = self.connections.call(|s, _| s.handle(msg));
@@ -187,6 +203,7 @@ impl MainLoop {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return ExitCode::FAILURE,
             }
+            let _ = self.data.call(|s, _| s.tick());
         }
     }
 

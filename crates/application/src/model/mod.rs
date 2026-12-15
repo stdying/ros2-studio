@@ -9,7 +9,7 @@ mod workspace;
 
 pub use ids::{
     ClockDomainId, CorrelationId, EventId, IdAllocator, ListenerId, NumericId, OpId, PanelInstanceId, PluginId, RobotId, ServiceId,
-    SourceId, StreamId, SubscriptionId,
+    SourceId, StreamId, SubscriptionId, TopicLinkId,
 };
 pub use message::{MessageEnvelope, TimeAxis, TimeRange, TimelineMode};
 pub use panel::{PanelBinding, PanelDataPort, PanelDefinition, PanelInstance, PanelState, Provider};
