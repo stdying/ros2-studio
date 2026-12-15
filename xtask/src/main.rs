@@ -11,7 +11,9 @@
 //!                               check contracts/proto | contracts/wit against their baseline
 //! cargo xtask agent [--container [DISTRO] [--arch arm64]] [--deps] [--e2e]
 //!                               build and test the ROS Agent with colcon; --e2e: Agent + CLI
-//! cargo xtask plugins | run | dist   (placeholders, see `help`)
+//! cargo xtask run [--release] [ARGS...]
+//!                               build and run the desktop app (needs Qt 6.12)
+//! cargo xtask plugins | dist    (placeholders, see `help`)
 //! ```
 
 mod agent;
@@ -23,6 +25,7 @@ mod mobile;
 mod prepare;
 mod proto;
 mod qt;
+mod run;
 mod services;
 mod util;
 mod wit;
@@ -90,7 +93,10 @@ COMMANDS:
                       (Agent + publishers + CLI: connect, graph, echo, Agent restart)
                       instead of the colcon tests
     plugins           build the example plugins                    (not implemented yet: P9-04)
-    run               run the desktop app                          (not implemented yet: P3-03)
+    run [--release] [ARGS...]
+                      build and run the desktop app with the Qt QMAKE selects (Qt's
+                      libraries on the loader path); ARGS go to the app:
+                      --agent <address>, --token <token>, --fake <script.json>
     dist              package the desktop app                      (not implemented yet: P10-05)
 
 ENVIRONMENT:
@@ -118,7 +124,7 @@ fn main() -> ExitCode {
         Some("proto") => proto::run(rest),
         Some("wit") => wit::run(rest),
         Some("plugins") => Err(Error::NotImplemented { command: "plugins", task: "P9-04" }),
-        Some("run") => Err(Error::NotImplemented { command: "run", task: "P3-03" }),
+        Some("run") => run::run(rest),
         Some("agent") => agent::run(rest),
         Some("dist") => Err(Error::NotImplemented { command: "dist", task: "P10-05" }),
         Some(other) => Err(Error::Usage(other.to_string())),

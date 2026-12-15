@@ -17,14 +17,28 @@ use cxx_qt_build::{CxxQtBuilder, QmlModule};
 mod static_qt;
 
 const CPP: [&str; 2] = ["cpp/native.h", "cpp/native.cpp"];
-const QML: [&str; 1] = ["qml/Main.qml"];
+const QML: [&str; 12] = [
+    "qml/Main.qml",
+    "qml/shell/NavBar.qml",
+    "qml/shell/ConnectionsPage.qml",
+    "qml/shell/GraphLists.qml",
+    "qml/shell/DockArea.qml",
+    "qml/shell/TimelineBar.qml",
+    "qml/shell/StatusBar.qml",
+    "qml/shell/ConnectDialog.qml",
+    // Components (spec §11.1): own properties only, no service.
+    "qml/components/Tree.qml",
+    "qml/components/DataTable.qml",
+    "qml/components/TopicSelector.qml",
+    "qml/components/StatusBadge.qml",
+];
 /// Qt modules linked by cxx-qt (ours + cxx-qt-lib's `qt_full`).
 const QT_MODULES: [&str; 5] = ["Core", "Gui", "Qml", "Quick", "QuickControls2"];
 
 fn main() {
     CxxQtBuilder::new_qml_module(QmlModule::new("Ros2Studio").qml_files(QML))
         .qt_module("Quick")
-        .files(["src/native.rs"])
+        .files(["src/native.rs", "src/connection_controller.rs", "src/graph_models.rs"])
         .include_dir("cpp")
         .cpp_files(["cpp/native.cpp"])
         .build();

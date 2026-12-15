@@ -1291,6 +1291,8 @@ dependencies = [
  "ros2studio_source_mcap",
  "ros2studio_source_rosbag2",
  "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -22,7 +22,7 @@ use ros2studio_application::port::{
     BoxFuture, BoxStream, EventStream, GraphDelta, GraphNode, GraphSnapshot, HeartbeatSample, Hello, LinkError, RosLink, SubscribeRequest,
     SubscriptionEvent, TypeDefinition, Welcome,
 };
-use ros2studio_application::services::connection::{self, ConnectionDeps, ConnectionServiceImpl, DELTA_QUEUE, MAX_RESYNCS};
+use ros2studio_application::services::connection::{self, ConnectionDeps, ConnectionList, ConnectionServiceImpl, DELTA_QUEUE, MAX_RESYNCS};
 use ros2studio_application::services::graph::{
     self, GraphFilter, GraphServiceImpl, NodeListService, NodeSort, SortOrder, TopicListService, TopicSort,
 };
@@ -30,7 +30,7 @@ use ros2studio_application::task::Poster;
 use ros2studio_application::testing::{StrictList, VirtualClock};
 use ros2studio_fake_agent::FakeAgent;
 
-use ConnectionState::{Live, Reconnecting, Syncing};
+use ConnectionState::{Connecting, Live, Reconnecting, Syncing};
 
 enum AppMsg {
     Broker(BrokerMsg),
@@ -260,6 +260,53 @@ fn lists_keep_their_rows_while_disconnected_and_recover_from_the_snapshot() {
     for log in [&nodes.log, &topics.log] {
         assert!(!log.iter().any(|l| l == "reset"));
     }
+}
+
+/// P3-03 acceptance (the status bar and the side lists of the desktop, ticked per frame):
+/// when the Agent drops the connection, the connection's row shows Reconnecting, then
+/// (through a short Connecting) Syncing and Live; it is never removed and the node list
+/// never empties.
+#[test]
+fn the_connection_list_follows_a_reconnect_and_the_lists_never_empty() {
+    let mut h = harness();
+    let agent = h.agent("r1");
+    agent.add_node("/a");
+    h.connect("r1");
+    let mut connections = StrictList::new(ConnectionList::new(h.connections.clone()), |l| l.len() as u64);
+    let mut nodes = h.node_list();
+    ConnectionList::tick(&mut connections);
+    assert_eq!(tick_nodes(&mut nodes), ["+0..1"]);
+    assert_eq!(connections.log, ["+0..0"]);
+    assert_eq!(connections.svc.rows()[0].state, Live);
+    connections.log.clear();
+    h.pump_until("the Graph watch", |_| agent.watcher_count() == 1);
+
+    agent.drop_connections();
+    // One frame per message (and per backoff step): what the status bar would show.
+    let mut shown = vec![Live];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while shown.last() != Some(&Live) || shown.len() == 1 {
+        assert!(Instant::now() < deadline, "timed out; shown {shown:?}");
+        match h.rx.recv_timeout(Duration::from_millis(5)) {
+            Ok(msg) => h.handle(msg),
+            Err(_) => {
+                h.clock.advance(Duration::from_millis(100));
+            }
+        }
+        ConnectionList::tick(&mut connections);
+        tick_nodes(&mut nodes);
+        assert_eq!(connections.svc.len(), 1, "the connection's row stays");
+        assert_eq!(nodes.svc.len(), 2, "the node list never empties");
+        let state = connections.svc.rows()[0].state;
+        if shown.last() != Some(&state) {
+            shown.push(state);
+        }
+    }
+    assert_eq!(shown, [Live, Reconnecting, Connecting, Syncing, Live]);
+    // Only content changes of the one row; the node list only marks and unmarks.
+    assert!(connections.log.iter().all(|l| l == "~0..0"), "{:?}", connections.log);
+    assert!(nodes.log.iter().all(|l| l == "~0..1"), "{:?}", nodes.log);
+    assert!(nodes.svc.rows().iter().all(|n| n.connected));
 }
 
 #[test]

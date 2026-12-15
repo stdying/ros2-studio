@@ -6,6 +6,7 @@
 //! goes from the link's task straight to the Data Engine's sink ([`stream`]).
 
 mod graph;
+mod list;
 mod stream;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +31,7 @@ use graph::WatchItem;
 use stream::{Gate, StreamTask};
 
 pub use graph::DELTA_QUEUE;
+pub use list::ConnectionList;
 
 /// The first retry delay; doubled per failed attempt up to [`BACKOFF_MAX`].
 pub const BACKOFF_START: Duration = Duration::from_secs(1);

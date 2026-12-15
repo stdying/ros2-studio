@@ -22,6 +22,9 @@ ros2studio_fake_agent.workspace = true
 ros2studio_source_mcap.workspace = true
 ros2studio_source_rosbag2.workspace = true
 ros2studio_plugin_host.workspace = true
+# Background runtime for the Agent links (spec §7.2); services stay synchronous.
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+tracing.workspace = true
 # cxx-qt is not 1.0 yet: pin the minor version. Targets cxx-qt 0.10 + Qt 6.12 LTS.
 cxx = "1.0.95"
 cxx-qt = "0.10"
