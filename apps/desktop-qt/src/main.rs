@@ -5,6 +5,7 @@ mod connection_controller;
 mod graph_models;
 mod list_model;
 mod native;
+mod panel_models;
 mod studio;
 
 use std::path::PathBuf;

@@ -13,6 +13,9 @@ Pane {
     required property var nodes
     required property var topics
 
+    // A topic row was activated (double click).
+    signal topicActivated(string sourceId, string topic)
+
     padding: 4
 
     ColumnLayout {
@@ -67,6 +70,7 @@ Pane {
             }
 
             DataTable {
+                id: topicTable
                 model: root.topics
                 dimRole: "connected"
                 sortColumn: root.topics.sortColumn === "" ? "name" : root.topics.sortColumn
@@ -79,6 +83,11 @@ Pane {
                     { role: "robot", title: qsTr("Robot"), width: 70, sortable: true }
                 ]
                 onSortRequested: (column, descending) => root.topics.setSort(column, descending)
+                onActivated: row => {
+                    const d = topicTable.rowData(row)
+                    if (d !== null)
+                        root.topicActivated(d.sourceId, d.name)
+                }
             }
         }
     }

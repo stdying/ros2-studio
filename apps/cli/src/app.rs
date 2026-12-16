@@ -17,16 +17,20 @@ use ros2studio_application::interfaces::connection::{
     ConnectionMsg, ConnectionService, ConnectionState, ConnectionStateChanged, ConnectionTarget, LinkFactory, SubscriptionFailed,
 };
 use ros2studio_application::interfaces::data::{DataEngine, StreamRequest};
+use ros2studio_application::interfaces::graph::GraphService;
 use ros2studio_application::model::{MessageEnvelope, Principal, Secret, SourceId};
 use ros2studio_application::pool::ThreadPool;
 use ros2studio_application::port::RosLink;
 use ros2studio_application::services::connection::{descriptor, ConnectionDeps, ConnectionServiceImpl};
 use ros2studio_application::services::data::{self, DataDeps, DataEngineImpl, DataLimits};
+use ros2studio_application::services::graph::{self as graph_service, GraphServiceImpl};
+use ros2studio_application::services::panels::{GraphPanelService, GraphView, TopicPanelLimits, TopicPanelService, ValueTree};
 use ros2studio_application::task::Poster;
 use ros2studio_fake_agent::{FakeAgent, Script};
 
 use crate::error::CliError;
 use crate::print;
+use crate::view::Plain;
 use crate::{Args, Command};
 
 /// The main loop's queue. Not bounded by blocking: the main loop posts to itself (Broker
@@ -102,11 +106,15 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, CliError> {
     broker
         .register::<dyn DataEngine>(data::descriptor(), Box::new(DataEngineImpl::new(data_deps)))
         .map_err(|e| CliError::setup("broker", e))?;
+    broker
+        .register::<dyn GraphService>(graph_service::descriptor(), Box::new(GraphServiceImpl::new()))
+        .map_err(|e| CliError::setup("broker", e))?;
     broker.start_all();
     let cli = Principal::Builtin("cli".into());
     let connections: ServiceRef<dyn ConnectionService> =
         broker.get(&cli, &<dyn ConnectionService>::id()).map_err(|e| CliError::setup("broker", e))?;
     let data: ServiceRef<dyn DataEngine> = broker.get(&cli, &<dyn DataEngine>::id()).map_err(|e| CliError::setup("broker", e))?;
+    let graph: ServiceRef<dyn GraphService> = broker.get(&cli, &<dyn GraphService>::id()).map_err(|e| CliError::setup("broker", e))?;
 
     // State changes go to stderr, so stdout carries only data.
     broker.subscribe("connection.state_changed", |event| {
@@ -130,6 +138,7 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, CliError> {
         }
     });
 
+    let sources: Vec<SourceId> = targets.iter().map(|t| t.source_id.clone()).collect();
     for target in targets {
         let source = target.source_id.clone();
         if let Err(error) = connections.call(|s, _| s.connect(target)).map_err(|e| CliError::setup("broker", e))? {
@@ -139,15 +148,26 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, CliError> {
 
     let mut streams = Vec::new();
     let wake_pending = Arc::new(AtomicBool::new(false));
+    let wake_tx = Mutex::new(tx.clone());
+    let pending = Arc::clone(&wake_pending);
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        // At most one Wake queued: the main loop drains all streams when it gets it.
+        if !pending.swap(true, Ordering::AcqRel) {
+            let _ = wake_tx.lock().unwrap_or_else(|e| e.into_inner()).send(AppMsg::Wake);
+        }
+    });
+    let mut topic_panel = None;
+    if let Command::Topic { topic, source, .. } = &args.command {
+        let chosen = match source {
+            None => sources.first().cloned(),
+            Some(name) => sources.iter().find(|s| s.as_str() == name || s.as_str() == format!("agent:{name}")).cloned(),
+        };
+        let chosen = chosen.ok_or_else(|| CliError::UnknownSource(source.clone().unwrap_or_default()))?;
+        let mut panel = TopicPanelService::new(data.clone(), Arc::clone(&wake), TopicPanelLimits::default());
+        panel.bind(chosen, topic.clone()).map_err(|e| CliError::setup(topic.clone(), e))?;
+        topic_panel = Some(Plain::new(panel));
+    }
     if let Command::Echo { topic, .. } = &args.command {
-        let wake_tx = Mutex::new(tx.clone());
-        let pending = Arc::clone(&wake_pending);
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            // At most one Wake queued: the main loop drains all streams when it gets it.
-            if !pending.swap(true, Ordering::AcqRel) {
-                let _ = wake_tx.lock().unwrap_or_else(|e| e.into_inner()).send(AppMsg::Wake);
-            }
-        });
         let sources: Vec<SourceId> =
             connections.call(|s, _| s.connections().into_iter().map(|c| c.source_id).collect()).unwrap_or_default();
         for source in sources {
@@ -160,7 +180,22 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, CliError> {
     drop(tx);
 
     let several = args.fakes.len() + args.agents.len() > 1;
-    let mut main = MainLoop { broker, connections, data, rx, streams, wake_pending, printed: 0, refused, several };
+    let mut main = MainLoop {
+        broker,
+        connections,
+        data,
+        graph,
+        rx,
+        streams,
+        wake_pending,
+        printed: 0,
+        refused,
+        several,
+        topic: topic_panel,
+        last_row: None,
+        frame_changes: 0,
+        peak_bytes: 0,
+    };
     Ok(main.run(&args.command))
 }
 
@@ -182,6 +217,14 @@ struct MainLoop {
     printed: usize,
     refused: Arc<Mutex<usize>>,
     several: bool,
+    graph: ServiceRef<dyn GraphService>,
+    /// The Topic Panel of `topic`.
+    topic: Option<Plain<TopicPanelService>>,
+    /// The number and message of the last row printed by `topic`.
+    last_row: Option<(u64, Arc<MessageEnvelope>)>,
+    /// `topic`: the most list changes one frame made, the most bytes the panel kept.
+    frame_changes: usize,
+    peak_bytes: u64,
 }
 
 impl MainLoop {
@@ -204,6 +247,25 @@ impl MainLoop {
                 Err(RecvTimeoutError::Disconnected) => return ExitCode::FAILURE,
             }
             let _ = self.data.call(|s, _| s.tick());
+            self.print_rows(command);
+        }
+    }
+
+    /// `topic`: one frame of the Topic Panel, then the rows not printed yet.
+    fn print_rows(&mut self, command: &Command) {
+        let (Command::Topic { count, .. }, Some(panel)) = (command, &mut self.topic) else { return };
+        TopicPanelService::tick(panel);
+        self.frame_changes = self.frame_changes.max(panel.take_changes());
+        self.peak_bytes = self.peak_bytes.max(panel.service.bytes());
+        let panel = &panel.service;
+        let last = self.last_row.as_ref().map_or(0, |(number, _)| *number);
+        for row in (0..panel.len()).filter_map(|i| panel.row(i)).filter(|r| r.number > last) {
+            if count.is_some_and(|n| self.printed >= n) {
+                return;
+            }
+            println!("{}", print::topic_row(row));
+            self.printed += 1;
+            self.last_row = Some((row.number, Arc::clone(&row.message)));
         }
     }
 
@@ -245,7 +307,8 @@ impl MainLoop {
                 }
                 Some(ExitCode::SUCCESS)
             }
-            Command::Graph if all_live => {
+            Command::Graph { tree: Some(view) } if all_live => self.print_graph_tree(*view, connections.len()),
+            Command::Graph { tree: None } if all_live => {
                 for c in &connections {
                     let graph = self.connections.call(|s, _| s.graph(&c.source_id)).ok().flatten().unwrap_or_default();
                     let robot = c.welcome.as_ref().map(|w| w.robot_id.to_string()).unwrap_or_default();
@@ -254,10 +317,48 @@ impl MainLoop {
                 Some(ExitCode::SUCCESS)
             }
             Command::Echo { count: Some(n), .. } if self.printed >= *n => Some(ExitCode::SUCCESS),
+            Command::Topic { count: Some(n), tree, .. } if self.printed >= *n => {
+                if *tree {
+                    let mut view = Plain::new(ValueTree::new(16));
+                    view.service.set_message(self.last_row.as_ref().map(|(_, m)| Arc::clone(&m.value)));
+                    view.service.expand_all();
+                    ValueTree::tick(&mut view);
+                    print!("{}", print::value_tree(&view.service));
+                }
+                let status = self.topic.as_ref().map(|p| p.service.status().clone()).unwrap_or_default();
+                eprintln!(
+                    "topic: {} rows printed, {} received, dropped Agent {} Studio {}; at most {} list changes in a frame, {} bytes kept",
+                    self.printed, status.received, status.agent_dropped, status.studio_dropped, self.frame_changes, self.peak_bytes
+                );
+                Some(ExitCode::SUCCESS)
+            }
+            Command::Topic { .. } => {
+                let status = self.topic.as_ref().map(|p| p.service.status().clone()).unwrap_or_default();
+                match status.error {
+                    // Logged by the `connection.subscription_failed` listener.
+                    Some(_) if !status.retrying => Some(ExitCode::FAILURE),
+                    _ => None,
+                }
+            }
             Command::Echo { .. } if *self.refused.lock().unwrap_or_else(|e| e.into_inner()) == self.streams.len() => {
                 Some(ExitCode::FAILURE)
             }
             _ => None,
         }
+    }
+
+    /// `graph --tree`: the Graph Panel fully expanded, once GraphService has every
+    /// connection's Graph.
+    fn print_graph_tree(&self, view: GraphView, connections: usize) -> Option<ExitCode> {
+        let sources = self.graph.call(|g, _| g.sources()).ok()?;
+        if sources.len() < connections || sources.iter().any(|s| s.state != ConnectionState::Live) {
+            return None;
+        }
+        let mut panel = Plain::new(GraphPanelService::new(self.graph.clone()));
+        panel.service.set_view(view);
+        panel.service.expand_all();
+        GraphPanelService::tick(&mut panel);
+        print!("{}", print::graph_tree(&panel.service, self.several));
+        Some(ExitCode::SUCCESS)
     }
 }

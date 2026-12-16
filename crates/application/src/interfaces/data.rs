@@ -145,6 +145,9 @@ pub struct SubscriptionStats {
     /// Dropped by the Studio: the subscription's input queue (decoding did not keep up) and
     /// every consumer's queue.
     pub studio_dropped: u64,
+    /// The input queue's part of `studio_dropped` (shared by every consumer; a consumer's
+    /// own drops are [`StreamStatus::dropped`]).
+    pub input_dropped: u64,
     /// Belonged to a stream that had ended (an earlier session) by the time they were decoded.
     pub stale: u64,
     /// Messages received per second, over the last second or so.

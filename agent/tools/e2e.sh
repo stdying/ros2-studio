@@ -7,6 +7,9 @@
 # Starts the Agent and publishers (a standard and a custom type, from `ros2 topic pub`), then
 # checks with the CLI: connect, graph, echo (text and JSON, the custom type decoded from the
 # definition the Agent sends), and that echo carries on by itself after the Agent restarts.
+# Then the Panels' logic through the CLI (task P3-04): the Graph Panel tree, the Topic Panel
+# with its value tree, at 1 kHz (no drops, one list commit per frame at most), and across an
+# Agent restart (rows go on in order, nothing of the old session).
 # Logs of every process are printed when a check fails.
 set -euo pipefail
 
@@ -109,6 +112,75 @@ for line in open(sys.argv[1]):
     assert v["values"] == [0.5, 1.5], v["values"]
     assert m["sequence"] is None or isinstance(m["sequence"], int)
 EOF
+
+echo "== graph panel (tree)"
+cli graph-tree 20 graph --tree --view topics || fail "graph --tree exited with $?"
+grep -q "^/e2e/chatter  std_msgs/msg/String" "$logs/graph-tree.out" || fail "graph --tree: /e2e/chatter missing"
+grep -A1 "^/e2e/chatter " "$logs/graph-tree.out" | grep -q "^  Publishers  1" || fail "graph --tree: no publisher of /e2e/chatter"
+
+echo "== topic panel"
+cli topic-text 30 topic /e2e/chatter --count 3 --tree || fail "topic exited with $?"
+[ "$(grep -c '^#[0-9]* [0-9]*\.[0-9]* data: "hello e2e"$' "$logs/topic-text.out")" -eq 3 ] || fail "topic: expected 3 rows"
+grep -q '^data: "hello e2e"  (string)$' "$logs/topic-text.out" || fail "topic --tree: no value tree"
+
+echo "== topic panel at 1 kHz"
+python3 "$(dirname "$0")/load_pub.py" /e2e/fast 1000 100 >"$logs/pub-fast.log" 2>&1 &
+fast_pid=$!
+pids+=($fast_pid)
+for _ in $(seq 20); do
+  cli graph-fast 20 graph || fail "graph exited with $?"
+  grep -q "/e2e/fast" "$logs/graph-fast.out" && break
+  sleep 1
+done
+cli topic-fast 60 topic /e2e/fast --count 5000 || fail "topic at 1 kHz exited with $?"
+python3 - "$logs/topic-fast.out" "$logs/topic-fast.err" <<'PY' || fail "topic at 1 kHz"
+import re, sys
+rows = [line.split(" ", 2) for line in open(sys.argv[1]) if line.startswith("#")]
+assert [int(r[0][1:]) for r in rows] == list(range(1, 5001)), "rows not numbered 1..5000"
+span = float(rows[-1][1]) - float(rows[0][1])
+assert 4999 / span > 800, f"{4999 / span:.0f} Hz"
+summary = open(sys.argv[2]).read()
+m = re.search(r"dropped Agent (\d+) Studio (\d+); at most (\d+) list changes in a frame, (\d+) bytes kept", summary)
+assert m, summary
+agent, studio, changes, kept = map(int, m.groups())
+assert (agent, studio) == (0, 0), summary
+# One commit per frame: a head removal plus a tail insertion, or one Reset.
+assert changes <= 2, summary
+assert kept <= 64 << 20, summary
+print(f"    {4999 / span:.0f} Hz; " + summary.strip().splitlines()[-1])
+PY
+# The restarts below run without the load, as before.
+kill "$fast_pid" 2>/dev/null || true
+
+echo "== topic panel across an Agent restart"
+"$cli" --agent "$agent" topic /e2e/chatter --count 40 >"$logs/topic-restart.out" 2>"$logs/topic-restart.err" &
+topic_pid=$!
+for _ in $(seq 100); do
+  [ "$(grep -c "^#" "$logs/topic-restart.out" || true)" -ge 5 ] && break
+  sleep 0.1
+done
+[ "$(grep -c "^#" "$logs/topic-restart.out" || true)" -ge 5 ] || fail "topic restart: no rows"
+stop_agent
+sleep 2
+start_agent
+for _ in $(seq 300); do
+  kill -0 "$topic_pid" 2>/dev/null || break
+  sleep 0.1
+done
+if kill -0 "$topic_pid" 2>/dev/null; then
+  kill "$topic_pid"
+  fail "topic restart: the panel did not finish after the Agent came back"
+fi
+wait "$topic_pid" || fail "topic restart: exited with $?"
+grep -q ": reconnecting" "$logs/topic-restart.err" || fail "topic restart: the connection never went to Reconnecting"
+python3 - "$logs/topic-restart.out" <<'PY' || fail "topic restart: rows"
+import sys
+rows = [line.rstrip("\n").split(" ", 2) for line in open(sys.argv[1]) if line.startswith("#")]
+assert [int(r[0][1:]) for r in rows] == list(range(1, 41)), "rows not numbered 1..40"
+times = [float(r[1]) for r in rows]
+assert times == sorted(times), "rows out of time order"
+assert all(r[2] == 'data: "hello e2e"' for r in rows), rows
+PY
 
 echo "== echo across an Agent restart"
 "$cli" --agent "$agent" echo /e2e/chatter --count 40 >"$logs/restart.out" 2>"$logs/restart.err" &

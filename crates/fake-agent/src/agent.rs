@@ -9,9 +9,9 @@ use bytes::Bytes;
 use ros2studio_application::clock::{Clock, SystemClock};
 use ros2studio_application::model::{RobotId, Secret};
 use ros2studio_application::port::{
-    Access, AgentLimits, BoxFuture, BoxStream, DefinitionEncoding, Endpoint, EventStream, GraphDelta, GraphNode, GraphSnapshot, GraphTopic,
-    HeartbeatSample, Hello, LinkError, MessageBatch, Permissions, ProtocolVersion, RawMessage, RosLink, SubscribeRequest,
-    SubscriptionEvent, TypeDefinition, Welcome, PROTOCOL_VERSION,
+    Access, AgentLimits, BoxFuture, BoxStream, DefinitionEncoding, Endpoint, EventStream, GraphAction, GraphDelta, GraphNode,
+    GraphRosService, GraphSnapshot, GraphTopic, HeartbeatSample, Hello, LinkError, MessageBatch, Permissions, ProtocolVersion, RawMessage,
+    RosLink, SubscribeRequest, SubscriptionEvent, TypeDefinition, Welcome, PROTOCOL_VERSION,
 };
 use ros2studio_domain::cdr::{encode, json};
 use ros2studio_domain::msgdef::{TypeName, TypeRegistry};
@@ -266,6 +266,50 @@ impl FakeAgent {
             d.topics_changed.push(topic);
         });
         Ok(())
+    }
+
+    /// Adds `node` as a subscriber of the existing topic `name`; `false` if there is none.
+    pub fn add_subscriber(&self, name: &str, node: &str) -> bool {
+        let mut state = self.state();
+        let Some(mut topic) = state.graph.topics.iter().find(|t| t.name == name).cloned() else { return false };
+        let type_name = topic.types.first().cloned().unwrap_or_default();
+        topic.subscribers.push(Endpoint { node: node.to_owned(), type_name, qos: None, gid: Vec::new() });
+        state.change(|g, d| {
+            g.topics.retain(|t| t.name != topic.name);
+            g.topics.push(topic.clone());
+            d.topics_changed.push(topic);
+        });
+        true
+    }
+
+    /// Adds (or replaces) a ROS service of `type_name` with its server and client nodes.
+    pub fn add_service(&self, name: &str, type_name: &str, servers: &[&str], clients: &[&str]) {
+        let service = GraphRosService {
+            name: name.to_owned(),
+            types: vec![type_name.to_owned()],
+            servers: servers.iter().map(|s| (*s).to_owned()).collect(),
+            clients: clients.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        self.state().change(|g, d| {
+            g.services.retain(|s| s.name != service.name);
+            g.services.push(service.clone());
+            d.services_changed.push(service);
+        });
+    }
+
+    /// Adds (or replaces) an action of `type_name` with its server and client nodes.
+    pub fn add_action(&self, name: &str, type_name: &str, servers: &[&str], clients: &[&str]) {
+        let action = GraphAction {
+            name: name.to_owned(),
+            types: vec![type_name.to_owned()],
+            servers: servers.iter().map(|s| (*s).to_owned()).collect(),
+            clients: clients.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        self.state().change(|g, d| {
+            g.actions.retain(|a| a.name != action.name);
+            g.actions.push(action.clone());
+            d.actions_changed.push(action);
+        });
     }
 
     pub fn remove_topic(&self, name: &str) {

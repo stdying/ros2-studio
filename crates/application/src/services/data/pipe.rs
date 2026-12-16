@@ -100,6 +100,7 @@ struct Counters {
     agent_dropped: AtomicU64,
     rate_limited: AtomicU64,
     studio_dropped: AtomicU64,
+    input_dropped: AtomicU64,
     stale: AtomicU64,
     latency_total_ns: AtomicU64,
     latency_count: AtomicU64,
@@ -200,6 +201,7 @@ impl Pipe {
             agent_dropped: c.agent_dropped.load(Ordering::Relaxed),
             rate_limited: c.rate_limited.load(Ordering::Relaxed),
             studio_dropped: c.studio_dropped.load(Ordering::Relaxed),
+            input_dropped: c.input_dropped.load(Ordering::Relaxed),
             stale: c.stale.load(Ordering::Relaxed),
             queue_depth: input + out.consumers.iter().map(|c| c.sender.len()).max().unwrap_or(0),
             cached: out.cache.len(),
@@ -242,6 +244,7 @@ impl Pipe {
                         if input.queue.len() == input.capacity {
                             input.queue.pop_front();
                             c.studio_dropped.fetch_add(1, Ordering::Relaxed);
+                            c.input_dropped.fetch_add(1, Ordering::Relaxed);
                         }
                         input.queue.push_back(Item { epoch, clock_offset_ns, typed: typed.clone(), raw, arrived });
                     }
@@ -498,6 +501,7 @@ mod tests {
         let stats = f.pipe.stats();
         assert_eq!((stats.received, stats.decoded, stats.agent_dropped, stats.studio_dropped), (6, 4, 7, 4));
         assert_eq!(f.pipe.consumer_dropped(f.handle.id()), Some(2));
+        assert_eq!(stats.input_dropped, 2, "the input queue's part");
         assert_eq!(stats.cached, 4);
         // Every received message is accounted for once.
         assert_eq!(stats.received, stats.decoded + stats.undecodable + stats.stale + 2);

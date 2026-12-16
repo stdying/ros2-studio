@@ -10,7 +10,7 @@ import QtQuick.Layouts
 // disconnected source).
 //
 //   columns: [{ role: "name", title: "Name", width: 200, sortable: true }, ...]
-//   (the last column takes the remaining width)
+//   (the last column takes the remaining width; `format: v => text` formats a value)
 Item {
     id: root
 
@@ -22,10 +22,21 @@ Item {
     property string dimRole: ""
     // The selected row; it moves with its entity when rows are inserted or removed above.
     property alias currentRow: view.currentIndex
+    // Keep the newest rows in view while scrolled to the end (rows appended at the tail).
+    property bool followTail: false
     readonly property int rowHeight: 24
+    readonly property alias count: view.count
 
     signal sortRequested(string column, bool descending)
     signal activated(int row)
+    // The user clicked a row.
+    signal picked(int row)
+
+    // The roles of row `row` (as the delegate sees them), if it is shown.
+    function rowData(row) {
+        const item = view.itemAtIndex(row)
+        return item === null ? null : item.model
+    }
 
     function columnWidth(i) {
         if (i < columns.length - 1)
@@ -82,7 +93,26 @@ Item {
             model: root.model
             boundsBehavior: Flickable.StopAtBounds
             currentIndex: -1
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar {
+                id: bar
+            }
+
+            // Whether the user left the view at its end (new rows then scroll into view).
+            property bool atTail: true
+            onAtYEndChanged: if (moving || bar.pressed) atTail = atYEnd
+            onMovementEnded: atTail = atYEnd
+
+            // Rows appended to a full list leave `count` unchanged: follow the insertions.
+            function follow() {
+                if (root.followTail && atTail)
+                    Qt.callLater(positionViewAtEnd)
+            }
+            Connections {
+                target: root.model
+                ignoreUnknownSignals: true
+                function onRowsInserted() { view.follow() }
+                function onModelReset() { view.follow() }
+            }
 
             delegate: ItemDelegate {
                 id: row
@@ -93,7 +123,10 @@ Item {
                 padding: 0
                 highlighted: ListView.isCurrentItem
                 opacity: root.dimRole === "" || row.model[root.dimRole] ? 1.0 : 0.5
-                onClicked: view.currentIndex = index
+                onClicked: {
+                    view.currentIndex = index
+                    root.picked(index)
+                }
                 onDoubleClicked: root.activated(index)
 
                 contentItem: Row {
@@ -111,7 +144,9 @@ Item {
                             elide: Text.ElideRight
                             text: {
                                 const v = row.model[cell.modelData.role]
-                                return v === undefined || v === null ? "" : String(v)
+                                if (v === undefined || v === null)
+                                    return ""
+                                return cell.modelData.format ? cell.modelData.format(v) : String(v)
                             }
                         }
                     }

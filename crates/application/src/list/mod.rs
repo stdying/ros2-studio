@@ -16,10 +16,13 @@
 //! - [`sorted`]: lists recomputed as a whole (Node / Topic lists): the difference to the
 //!   shown rows as a few removal, insertion and change runs, or a Reset;
 //! - [`ring`]: bounded append-only lists (messages, logs): one head removal plus one tail
-//!   insertion per frame, or a Reset; pausing keeps the rows still.
+//!   insertion per frame, or a Reset; pausing keeps the rows still;
+//! - [`tree`]: trees shown as flat lists (value trees, the Graph Panel): expanding a row
+//!   inserts its children, data changes become change runs.
 
 pub mod ring;
 pub mod sorted;
+pub mod tree;
 
 /// One list change. Rows are numbered as the list was **before** the change; ranges are
 /// inclusive.

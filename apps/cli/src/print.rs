@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 use ros2studio_application::model::MessageEnvelope;
 use ros2studio_application::port::GraphSnapshot;
+use ros2studio_application::services::panels::{GraphPanelService, MessageRow, ValueTree};
 use ros2studio_domain::cdr::json::to_json;
 use serde_json::{json, Value};
 
@@ -147,9 +148,60 @@ pub(crate) fn graph_text(source: &str, robot: &str, graph: &GraphSnapshot) -> St
     out
 }
 
+/// A time in nanoseconds as `seconds.nanoseconds`.
+pub(crate) fn time_text(ns: i64) -> String {
+    format!("{}.{:09}", ns.div_euclid(1_000_000_000), ns.rem_euclid(1_000_000_000))
+}
+
+/// A Topic Panel row: number, timeline time, summary.
+pub(crate) fn topic_row(row: &MessageRow) -> String {
+    format!("#{} {} {}", row.number, time_text(row.message.timeline_time_ns), row.summary())
+}
+
+/// The rows of a value tree, indented by depth.
+pub(crate) fn value_tree(tree: &ValueTree) -> String {
+    let mut out = String::new();
+    for row in tree.rows() {
+        let data = &row.data;
+        let value = if data.value.is_empty() { String::new() } else { format!(" {}", data.value) };
+        let ty = if data.type_name.is_empty() { String::new() } else { format!("  ({})", data.type_name) };
+        let _ = writeln!(out, "{}{}:{value}{ty}", "  ".repeat(row.depth()), data.name);
+    }
+    out
+}
+
+/// The rows of the Graph Panel, indented by depth; `robots` adds each root's robot.
+pub(crate) fn graph_tree(panel: &GraphPanelService, robots: bool) -> String {
+    let mut out = String::new();
+    for row in panel.rows() {
+        let data = &row.data;
+        let mut line = format!("{}{}", "  ".repeat(row.depth()), data.label);
+        if !data.detail.is_empty() {
+            let _ = write!(line, "  {}", data.detail);
+        }
+        if robots && row.depth() == 0 {
+            let _ = write!(line, "  [{}]", data.robot);
+        }
+        if data.conflict {
+            line.push_str("  (conflict)");
+        }
+        if row.depth() == 0 && !data.connected {
+            line.push_str("  (disconnected)");
+        }
+        let _ = writeln!(out, "{line}");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times() {
+        assert_eq!(time_text(1_700_000_000_123_000_000), "1700000000.123000000");
+        assert_eq!(time_text(-1), "-1.999999999");
+    }
 
     #[test]
     fn yaml_like_text() {

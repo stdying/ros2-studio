@@ -42,13 +42,39 @@ Item {
         model: topics
     }
 
+    // The visible rows of a tree: `a` expanded (children `a0`, `a1`), `b` collapsed, `c` a leaf.
+    ListModel {
+        id: treeRows
+        ListElement { name: "a"; value: ""; depth: 0; expandable: true; expanded: true }
+        ListElement { name: "a0"; value: "1"; depth: 1; expandable: false; expanded: false }
+        ListElement { name: "a1"; value: "2"; depth: 1; expandable: false; expanded: false }
+        ListElement { name: "b"; value: ""; depth: 0; expandable: true; expanded: false }
+        ListElement { name: "c"; value: "3.5"; depth: 0; expandable: false; expanded: false }
+    }
+
     Tree {
         id: tree
         y: 360
         width: 300
         height: 200
-        model: topics
-        textRole: "name"
+        model: treeRows
+        showHeader: false
+        columns: [
+            { role: "name", title: "Field", width: 150 },
+            { role: "value", title: "Value", width: 150, format: v => v === "" ? "" : "= " + v }
+        ]
+    }
+
+    SignalSpy {
+        id: toggleSpy
+        target: tree
+        signalName: "toggled"
+    }
+
+    SignalSpy {
+        id: activateSpy
+        target: tree
+        signalName: "activated"
     }
 
     SignalSpy {
@@ -140,11 +166,53 @@ Item {
             compare(selector.topicType, "sensor_msgs/msg/LaserScan")
         }
 
-        function test_tree_shows_the_text_role() {
-            tryCompare(tree, "rows", 3)
-            const item = tree.itemAtCell(0, 0)
-            verify(item !== null)
-            compare(item.contentItem.text, "/chatter")
+        function test_tree_indents_toggles_and_activates() {
+            const view = findChild(tree, "rows")
+            tryCompare(view, "count", 5)
+            const first = view.itemAtIndex(0)
+            const child = view.itemAtIndex(1)
+            // Children are indented, the expander shows the state, `format` formats.
+            const expanders = [first, child].map(item => findChild(item, "expander"))
+            verify(expanders[1].x > expanders[0].x)
+            compare(expanders[0].text, "▾")
+            compare(findChild(view.itemAtIndex(3), "expander").text, "▸")
+            compare(expanders[1].text, "")
+            // Tapping the arrow or double clicking an expandable row asks to toggle it;
+            // double clicking a leaf activates it.
+            mouseClick(tree, expanders[0].x + 6, 10)
+            compare(toggleSpy.count, 1)
+            compare(toggleSpy.signalArguments[0][0], 0)
+            mouseDoubleClickSequence(tree, 100, 22 * 3 + 10)
+            compare(toggleSpy.count, 2)
+            compare(toggleSpy.signalArguments[1][0], 3)
+            mouseDoubleClickSequence(tree, 100, 22 * 4 + 10)
+            compare(activateSpy.count, 1)
+            compare(activateSpy.signalArguments[0][0], 4)
+            // Keys: Left collapses an expanded row, Right expands a collapsed one.
+            tree.currentRow = 0
+            view.forceActiveFocus()
+            keyClick(Qt.Key_Left)
+            compare(toggleSpy.count, 3)
+            keyClick(Qt.Key_Right)
+            compare(toggleSpy.count, 3, "already expanded")
+            tree.currentRow = 3
+            keyClick(Qt.Key_Right)
+            compare(toggleSpy.count, 4)
+            compare(tree.rowData(4).value, "3.5")
+            // A double click on the arrow is two taps: two toggles, not a third from the row.
+            toggleSpy.clear()
+            mouseDoubleClickSequence(tree, expanders[0].x + 6, 10)
+            compare(toggleSpy.count, 2)
+        }
+
+        function test_data_table_formats_and_reports_clicks() {
+            const view = findChild(table, "rows")
+            tryCompare(view, "count", 3)
+            const spy = createTemporaryObject(spyComponent, root, { target: table, signalName: "picked" })
+            mouseClick(table, 50, 24 + 1 + 10)
+            compare(spy.count, 1)
+            compare(spy.signalArguments[0][0], 0)
+            compare(table.rowData(2).name, "/scan")
         }
     }
 

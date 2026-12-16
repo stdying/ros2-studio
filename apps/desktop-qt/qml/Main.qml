@@ -15,6 +15,12 @@ ApplicationWindow {
     visible: true
     title: "ROS2 Studio"
 
+    // Opens `topic` of `sourceId` in the Topic Panel.
+    function showTopic(sourceId, topic) {
+        topicView.show(sourceId, topic)
+        dock.currentIndex = 0
+    }
+
     ConnectionController {
         id: connections
         onStateChanged: (sourceId, state, error) => {
@@ -27,6 +33,21 @@ ApplicationWindow {
     TopicListModel {
         id: topics
     }
+    // The Panels' adapter objects (P3: one of each, single-Panel layout).
+    TopicPanelModel {
+        id: topicPanel
+    }
+    ValueTreeModel {
+        id: valueTree
+        panel: topicPanel.handle
+    }
+    // The Topic Panel's topic chooser filters its own list.
+    TopicListModel {
+        id: panelTopics
+    }
+    GraphPanelModel {
+        id: graphPanel
+    }
 
     // One frame: the services' background results, then the lists (one commit each).
     Timer {
@@ -37,6 +58,11 @@ ApplicationWindow {
             connections.tick()
             nodes.tick()
             topics.tick()
+            panelTopics.tick()
+            // The value tree after its Topic Panel: it shows what the panel picked this frame.
+            topicPanel.tick()
+            valueTree.tick()
+            graphPanel.tick()
         }
     }
 
@@ -66,6 +92,7 @@ ApplicationWindow {
                 GraphLists {
                     nodes: nodes
                     topics: topics
+                    onTopicActivated: (sourceId, topic) => win.showTopic(sourceId, topic)
                 }
                 Pane {
                     Label {
@@ -80,7 +107,20 @@ ApplicationWindow {
             }
 
             DockArea {
+                id: dock
                 SplitView.fillWidth: true
+                titles: [qsTr("Topic"), qsTr("Graph")]
+
+                TopicPanel {
+                    id: topicView
+                    panel: topicPanel
+                    tree: valueTree
+                    topics: panelTopics
+                }
+                GraphPanel {
+                    panel: graphPanel
+                    onTopicActivated: (sourceId, topic) => win.showTopic(sourceId, topic)
+                }
             }
         }
     }

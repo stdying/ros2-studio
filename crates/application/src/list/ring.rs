@@ -9,6 +9,9 @@
 //! - While paused, rows do not move (the visible region is stable): new items wait, at most
 //!   `capacity` of them (the oldest are dropped and counted). Resuming is a Reset.
 //! - A frame that replaces the whole history (at least `capacity` new items) is a Reset.
+//! - Optionally the items also have a weight (their bytes, [`with_weight`](RingList::with_weight)):
+//!   the history and the waiting items each stay within `max_weight` the same way, except
+//!   that the newest item always stays.
 
 use std::collections::VecDeque;
 
@@ -35,6 +38,15 @@ pub struct RingList<T> {
     /// Items dropped before they were shown: pending overflow (paused, or more than
     /// `capacity` items in one frame).
     dropped: u64,
+    weight: Option<Weight<T>>,
+}
+
+/// The weight limit of a [`RingList`] and what its items weigh now.
+struct Weight<T> {
+    weigh: fn(&T) -> u64,
+    max: u64,
+    history: u64,
+    pending: u64,
 }
 
 /// What the next [`commit`] does.
@@ -63,7 +75,20 @@ impl<T> RingList<T> {
             reset: false,
             cleared: false,
             dropped: 0,
+            weight: None,
         }
+    }
+
+    /// A list of at most `capacity` items weighing at most `max_weight` together (the
+    /// newest item stays whatever it weighs). `weigh` must give an item the same weight
+    /// every time.
+    pub fn with_weight(capacity: usize, max_weight: u64, weigh: fn(&T) -> u64) -> RingList<T> {
+        RingList { weight: Some(Weight { weigh, max: max_weight, history: 0, pending: 0 }), ..RingList::new(capacity) }
+    }
+
+    /// What the kept and the waiting items weigh (0 without a weight limit).
+    pub fn weight(&self) -> u64 {
+        self.weight.as_ref().map_or(0, |w| w.history + w.pending)
     }
 
     pub fn capacity(&self) -> usize {
@@ -73,10 +98,50 @@ impl<T> RingList<T> {
     /// Queues an item for the next commit; does not change the rows.
     pub fn push(&mut self, item: T) {
         if self.pending.len() == self.capacity {
-            self.pending.pop_front();
-            self.dropped += 1;
+            self.pop_pending();
+        }
+        if let Some(w) = &mut self.weight {
+            w.pending += (w.weigh)(&item);
         }
         self.pending.push_back(item);
+        while self.pending.len() > 1 && self.weight.as_ref().is_some_and(|w| w.pending > w.max) {
+            self.pop_pending();
+        }
+    }
+
+    fn pop_pending(&mut self) {
+        if let Some(item) = self.pending.pop_front() {
+            if let Some(w) = &mut self.weight {
+                w.pending -= (w.weigh)(&item);
+            }
+            self.dropped += 1;
+        }
+    }
+
+    fn pop_history(&mut self) {
+        if let Some(item) = self.history.pop_front() {
+            if let Some(w) = &mut self.weight {
+                w.history -= (w.weigh)(&item);
+            }
+            self.first_seq += 1;
+        }
+    }
+
+    /// The oldest items the next absorption of the pending ones evicts: what exceeds the
+    /// capacity, then what exceeds the weight. At most the whole history (the pending items
+    /// are within both limits, or a single one).
+    fn evictions(&self) -> usize {
+        let total = self.history.len() + self.pending.len();
+        let mut evict = total.saturating_sub(self.capacity);
+        if let Some(w) = &self.weight {
+            let item = |k: usize| self.history.get(k).or_else(|| self.pending.get(k - self.history.len()));
+            let mut weight = w.history + w.pending - (0..evict).filter_map(item).map(w.weigh).sum::<u64>();
+            while weight > w.max && evict + 1 < total {
+                weight -= item(evict).map_or(0, w.weigh);
+                evict += 1;
+            }
+        }
+        evict
     }
 
     /// Rows shown.
@@ -133,6 +198,9 @@ impl<T> RingList<T> {
     pub fn clear(&mut self) {
         // Not shown yet: safe to drop now.
         self.pending.clear();
+        if let Some(w) = &mut self.weight {
+            w.pending = 0;
+        }
         self.cleared = true;
         self.reset = true;
     }
@@ -150,7 +218,7 @@ impl<T> RingList<T> {
             return RingPlan::Unchanged;
         }
         let n = self.pending.len();
-        let evicted = (self.history.len() + n).saturating_sub(self.capacity);
+        let evicted = self.evictions();
         if evicted >= self.history.len() && !self.history.is_empty() || n >= self.capacity {
             return RingPlan::Reset;
         }
@@ -165,14 +233,21 @@ impl<T> RingList<T> {
     fn absorb_pending(&mut self, shown: bool) {
         while let Some(item) = self.pending.pop_front() {
             if self.history.len() == self.capacity {
-                self.history.pop_front();
-                self.first_seq += 1;
+                self.pop_history();
+            }
+            if let Some(w) = &mut self.weight {
+                let weight = (w.weigh)(&item);
+                w.pending -= weight;
+                w.history += weight;
             }
             let seq = self.first_seq + self.history.len() as u64;
             if shown && self.shown(&item) {
                 self.rows.push_back(seq);
             }
             self.history.push_back(item);
+            while self.history.len() > 1 && self.weight.as_ref().is_some_and(|w| w.history > w.max) {
+                self.pop_history();
+            }
         }
         while self.rows.front().is_some_and(|&seq| seq < self.first_seq) {
             self.rows.pop_front();
@@ -184,6 +259,9 @@ impl<T> RingList<T> {
         if std::mem::take(&mut self.cleared) {
             self.first_seq += self.history.len() as u64;
             self.history.clear();
+            if let Some(w) = &mut self.weight {
+                w.history = 0;
+            }
         }
         if !self.paused {
             self.absorb_pending(false);
@@ -194,9 +272,9 @@ impl<T> RingList<T> {
     /// Evicts what the head removal announced: the history makes room for the pending
     /// items, and the rows of evicted items go.
     fn apply_remove(&mut self, remove: usize) {
-        let evicted = (self.history.len() + self.pending.len()).saturating_sub(self.capacity);
-        self.history.drain(..evicted);
-        self.first_seq += evicted as u64;
+        for _ in 0..self.evictions() {
+            self.pop_history();
+        }
         self.rows.drain(..remove);
     }
 }
@@ -322,6 +400,36 @@ mod tests {
         assert_eq!(frame(&mut list, []), ["reset"]);
         assert_eq!(rows(&list), [16, 17, 18, 19]);
         assert_eq!(list.svc.pending(), 0);
+    }
+
+    #[test]
+    fn the_weight_limit_evicts_like_the_capacity() {
+        // Items weigh their value; at most 10 together, at most 10 items.
+        let weigh: fn(&u32) -> u64 = |i| u64::from(*i);
+        let mut list = StrictList::new(RingList::with_weight(10, 10, weigh), COUNT);
+        assert_eq!(frame(&mut list, [1, 2, 3]), ["+0..2"]);
+        assert_eq!(frame(&mut list, [4]), ["+3..3"]);
+        assert_eq!(list.svc.weight(), 10);
+        // 5 more: 1, 2 and 3 go.
+        assert_eq!(frame(&mut list, [5]), ["-0..2", "+1..1"]);
+        assert_eq!(rows(&list), [4, 5]);
+        // Heavier than the limit on its own: it stays, alone.
+        assert_eq!(frame(&mut list, [30]), ["reset"]);
+        assert_eq!((rows(&list), list.svc.weight()), (vec![30], 30));
+        assert_eq!(frame(&mut list, [2]), ["reset"]);
+        assert_eq!(rows(&list), [2]);
+        // Paused: the waiting items keep within the weight too, dropping the oldest.
+        list.svc.pause();
+        for i in [6, 3, 4] {
+            assert!(frame(&mut list, [i]).is_empty());
+        }
+        assert_eq!((list.svc.pending(), list.svc.dropped(), list.svc.weight()), (2, 1, 2 + 3 + 4));
+        list.svc.resume();
+        assert_eq!(frame(&mut list, []), ["reset"]);
+        assert_eq!(rows(&list), [2, 3, 4]);
+        list.svc.clear();
+        frame(&mut list, []);
+        assert_eq!((list.svc.len(), list.svc.weight()), (0, 0));
     }
 
     /// Spec §13.3 / P3-02 acceptance: on a virtual clock, 100 000 appends in one second
