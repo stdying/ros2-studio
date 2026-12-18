@@ -10,6 +10,15 @@ description = "DataSource / RecordSink implementation: MCAP read and write"
 [dependencies]
 ros2studio_application.workspace = true
 ros2studio_domain.workspace = true
+bytes.workspace = true
+mcap.workspace = true
+zstd.workspace = true
+lz4_flex.workspace = true
+crc32fast.workspace = true
+
+[dev-dependencies]
+# Writes the test files, compressed too.
+mcap = { workspace = true, features = ["zstd", "lz4"] }
 
 [lints]
 workspace = true

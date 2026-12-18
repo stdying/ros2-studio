@@ -22,7 +22,14 @@ CONNECTIONS (at least one; several connect at once, one data source each):
     --agent <address>       an Agent: http://host[:port] (port 50151 when none is given)
     --token <token>         the token for --agent (Agents accept tokens from P7-02 on)
 
+FILES (data sources next to the connections; `sources` needs no connection):
+    --file <path>           an MCAP file, or a rosbag2 bag (its directory, metadata.yaml
+                            or .db3 file; MCAP or sqlite3 storage)
+
 COMMANDS:
+    sources                         print every data source once all are open: connections
+                                    with their state, files with their topics, types,
+                                    message counts, start and duration (as `ros2 bag info`)
     connect                         connect, print each Agent's Welcome once all are live
     graph [--tree [--view <view>]]  print the nodes and topics of each connection; --tree
                                     prints the Graph Panel instead: every relation, by
@@ -41,6 +48,7 @@ needs the user (incompatible version, rejected token) or failed, 2 usage error.
 ";
 
 pub(crate) enum Command {
+    Sources,
     Connect,
     Graph { tree: Option<GraphView> },
     Echo { topic: String, json: bool, count: Option<usize> },
@@ -50,6 +58,7 @@ pub(crate) enum Command {
 pub(crate) struct Args {
     fakes: Vec<PathBuf>,
     agents: Vec<String>,
+    files: Vec<PathBuf>,
     token: Option<String>,
     command: Command,
 }
@@ -57,13 +66,15 @@ pub(crate) struct Args {
 fn parse(args: impl Iterator<Item = String>) -> Result<Args, CliError> {
     // `graph` and `topic` take their options while they come; connection flags may follow.
     let mut args = args.peekable();
-    let (mut fakes, mut agents, mut token, mut command) = (Vec::new(), Vec::new(), None, None);
+    let (mut fakes, mut agents, mut files, mut token, mut command) = (Vec::new(), Vec::new(), Vec::new(), None, None);
     let value = |args: &mut dyn Iterator<Item = String>, flag: &'static str| args.next().ok_or(CliError::MissingValue { flag });
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--fake" => fakes.push(PathBuf::from(value(&mut args, "--fake")?)),
             "--agent" => agents.push(value(&mut args, "--agent")?),
             "--token" => token = Some(value(&mut args, "--token")?),
+            "--file" => files.push(PathBuf::from(value(&mut args, "--file")?)),
+            "sources" => command = Some(Command::Sources),
             "connect" => command = Some(Command::Connect),
             "graph" => {
                 let mut tree = None;
@@ -122,10 +133,11 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, CliError> {
         }
     }
     let command = command.ok_or(CliError::NoCommand)?;
-    if fakes.is_empty() && agents.is_empty() {
+    let sources_only = matches!(command, Command::Sources) && !files.is_empty();
+    if fakes.is_empty() && agents.is_empty() && !sources_only {
         return Err(CliError::NoConnection);
     }
-    Ok(Args { fakes, agents, token, command })
+    Ok(Args { fakes, agents, files, token, command })
 }
 
 fn main() -> ExitCode {
@@ -195,5 +207,11 @@ mod tests {
         assert_eq!(usage("--fake a.json echo /x --fast"), "unknown option `--fast` for `echo`");
         assert_eq!(usage("--fake"), "`--fake` needs a value");
         assert_eq!(usage("--fake a.json"), "no command given");
+        let a = args("--file a.mcap --file bag sources").unwrap();
+        assert_eq!(a.files, [PathBuf::from("a.mcap"), PathBuf::from("bag")]);
+        assert!(matches!(a.command, Command::Sources));
+        assert!(args("--fake a.json --file b.mcap sources").is_ok());
+        assert_eq!(usage("--file a.mcap echo /x"), "no connection given (`--fake` or `--agent`)", "files play back from P4-02 on");
+        assert_eq!(usage("sources"), "no connection given (`--fake` or `--agent`)");
     }
 }

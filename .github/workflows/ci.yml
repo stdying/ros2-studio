@@ -59,7 +59,9 @@ jobs:
   #   - cross compiled for arm64 on x86_64 (--arch arm64), tests under qemu-aarch64;
   #   - native only: the Agent + CLI end-to-end test (agent/tools/e2e.sh: Graph, echo of a
   #     standard and a custom type, an Agent restart), and the P1-03 CDR samples compared
-  #     with what the Distribution writes (agent/tools/cdr_samples.sh check).
+  #     with what the Distribution writes (agent/tools/cdr_samples.sh check), and the P4-01
+  #     recording samples still read the same by the official rosbag2 reader
+  #     (agent/tools/bag_samples.sh check).
   agent:
     strategy:
       fail-fast: false
@@ -99,6 +101,9 @@ jobs:
       - name: CDR samples against ${{ matrix.distro }}
         if: matrix.arch == ''
         run: agent/tools/cdr_samples.sh check ${{ matrix.distro }}
+      - name: Recording samples against ${{ matrix.distro }}
+        if: matrix.arch == ''
+        run: agent/tools/bag_samples.sh check ${{ matrix.distro }}
 
   # The Qt desktop app, built like a release: against the Qt of `cargo xtask prepare`.
   # The Qt install is cached under the key `--print-key` derives from the build recipe;

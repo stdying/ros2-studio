@@ -55,6 +55,36 @@ pub fn run_job(executor: &dyn Executor, job: Arc<dyn Job>) {
     }
 }
 
+/// Runs `work` once on `executor` (opening a file, a query): a job that is done after
+/// one run.
+pub fn execute_once(executor: &dyn Executor, work: impl FnOnce() + Send + 'static) {
+    schedule(executor, Arc::new(Once { scheduled: Scheduled::default(), work: Mutex::new(Some(Box::new(work))) }));
+}
+
+type Work = Box<dyn FnOnce() + Send>;
+
+struct Once {
+    scheduled: Scheduled,
+    work: Mutex<Option<Work>>,
+}
+
+impl Job for Once {
+    fn scheduled(&self) -> &Scheduled {
+        &self.scheduled
+    }
+
+    fn run(&self) {
+        let work = self.work.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(work) = work {
+            work();
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        false
+    }
+}
+
 /// A fixed number of named threads running [`Job`]s. Dropping the last clone stops the
 /// threads once the queued jobs are done.
 #[derive(Clone)]

@@ -1,32 +1,37 @@
 //! Assembly (spec §4.2): the Broker, the services and their Port implementations, and the
 //! main loop that plays the UI thread.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ros2studio_agent_client::AgentLink;
-use ros2studio_application::broker::{Broker, BrokerMsg, Interface, ServiceRef, StreamHandle};
+use ros2studio_application::broker::{Broker, BrokerMsg, Interface, OperationFinished, ServiceRef, StreamHandle};
 use ros2studio_application::clock::{Clock, SystemClock};
+use ros2studio_application::error::ErrorInfo;
 use ros2studio_application::interfaces::connection::{
     ConnectionMsg, ConnectionService, ConnectionState, ConnectionStateChanged, ConnectionTarget, LinkFactory, SubscriptionFailed,
 };
-use ros2studio_application::interfaces::data::{DataEngine, StreamRequest};
+use ros2studio_application::interfaces::data::{DataEngine, DataMsg, StreamRequest};
 use ros2studio_application::interfaces::graph::GraphService;
-use ros2studio_application::model::{MessageEnvelope, Principal, Secret, SourceId};
+use ros2studio_application::model::{MessageEnvelope, OpId, Principal, Secret, SourceId};
 use ros2studio_application::pool::ThreadPool;
-use ros2studio_application::port::RosLink;
+use ros2studio_application::port::{DataSource, RosLink, SourceError};
 use ros2studio_application::services::connection::{descriptor, ConnectionDeps, ConnectionServiceImpl};
-use ros2studio_application::services::data::{self, DataDeps, DataEngineImpl, DataLimits};
+use ros2studio_application::services::data::{self, DataDeps, DataEngineImpl, DataLimits, FileDeps};
 use ros2studio_application::services::graph::{self as graph_service, GraphServiceImpl};
 use ros2studio_application::services::panels::{GraphPanelService, GraphView, TopicPanelLimits, TopicPanelService, ValueTree};
 use ros2studio_application::task::Poster;
 use ros2studio_fake_agent::{FakeAgent, Script};
+use ros2studio_source_mcap::McapSource;
+use ros2studio_source_rosbag2::{is_bag, Rosbag2Source};
 
 use crate::error::CliError;
 use crate::print;
@@ -40,6 +45,7 @@ use crate::{Args, Command};
 enum AppMsg {
     Broker(BrokerMsg),
     Connection(ConnectionMsg),
+    Data(DataMsg),
     Wake,
 }
 
@@ -51,6 +57,22 @@ const FRAME: Duration = Duration::from_millis(100);
 
 /// Decode pool threads.
 const DECODE_THREADS: usize = 2;
+
+/// File pool threads (opening and indexing files).
+const FILE_THREADS: usize = 2;
+
+/// A rosbag2 bag or an MCAP file as a data source (the File sources' assembly).
+fn open_file(path: &Path, id: SourceId) -> Result<Arc<dyn DataSource>, SourceError> {
+    let open_mcap = |path: &Path| Ok(Box::new(McapSource::open(path, id.clone())?) as Box<dyn DataSource>);
+    if is_bag(path) {
+        Ok(Arc::new(Rosbag2Source::open(path, id.clone(), &open_mcap)?))
+    } else {
+        Ok(Arc::new(McapSource::open(path, id)?))
+    }
+}
+
+/// Results of the operations the CLI started (opening files).
+type Finished = Rc<RefCell<BTreeMap<OpId, Result<SourceId, ErrorInfo>>>>;
 
 fn poster<M: Send + 'static>(tx: &mpsc::Sender<AppMsg>, wrap: fn(M) -> AppMsg) -> Poster<M> {
     let tx = Mutex::new(tx.clone());
@@ -102,7 +124,12 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, CliError> {
     let service = Box::new(ConnectionServiceImpl::new(deps));
     broker.register::<dyn ConnectionService>(descriptor(), service).map_err(|e| CliError::setup("broker", e))?;
     let decode = ThreadPool::new("decode", DECODE_THREADS).map_err(|e| CliError::io("decode pool", &e))?;
-    let data_deps = DataDeps { clock, decode: Arc::new(decode), limits: DataLimits::default() };
+    let files = FileDeps {
+        pool: Arc::new(ThreadPool::new("file", FILE_THREADS).map_err(|e| CliError::io("file pool", &e))?),
+        open: Arc::new(open_file),
+        post: poster(&tx, AppMsg::Data),
+    };
+    let data_deps = DataDeps { clock, decode: Arc::new(decode), limits: DataLimits::default(), files: Some(files) };
     broker
         .register::<dyn DataEngine>(data::descriptor(), Box::new(DataEngineImpl::new(data_deps)))
         .map_err(|e| CliError::setup("broker", e))?;
@@ -137,6 +164,21 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, CliError> {
             }
         }
     });
+
+    let finished: Finished = Rc::default();
+    let results = Rc::clone(&finished);
+    broker.subscribe("broker.operation_finished", move |event| {
+        if let Some(f) = event.data::<OperationFinished>() {
+            let result =
+                f.value::<SourceId>().cloned().ok_or_else(|| f.error().cloned().unwrap_or_else(|| ErrorInfo::from(SourceError::NotFound)));
+            results.borrow_mut().insert(f.op_id, result);
+        }
+    });
+    let mut file_ops = Vec::new();
+    for path in &args.files {
+        let op = data.call(|s, caller| s.open_file(caller, path.clone())).map_err(|e| CliError::setup("broker", e))?;
+        file_ops.push((op.map_err(|e| CliError::setup(path.display().to_string(), e))?, path.clone()));
+    }
 
     let sources: Vec<SourceId> = targets.iter().map(|t| t.source_id.clone()).collect();
     for target in targets {
@@ -195,6 +237,8 @@ pub(crate) fn run(args: Args) -> Result<ExitCode, CliError> {
         last_row: None,
         frame_changes: 0,
         peak_bytes: 0,
+        file_ops,
+        finished,
     };
     Ok(main.run(&args.command))
 }
@@ -225,6 +269,9 @@ struct MainLoop {
     /// `topic`: the most list changes one frame made, the most bytes the panel kept.
     frame_changes: usize,
     peak_bytes: u64,
+    /// The files being opened, by operation.
+    file_ops: Vec<(OpId, PathBuf)>,
+    finished: Finished,
 }
 
 impl MainLoop {
@@ -237,6 +284,9 @@ impl MainLoop {
                 Ok(AppMsg::Broker(msg)) => self.broker.handle(msg),
                 Ok(AppMsg::Connection(msg)) => {
                     let _ = self.connections.call(|s, _| s.handle(msg));
+                }
+                Ok(AppMsg::Data(msg)) => {
+                    let _ = self.data.call(|s, _| s.handle(msg));
                 }
                 Ok(AppMsg::Wake) => {
                     // Cleared before draining: a stream that fills meanwhile wakes again.
@@ -296,6 +346,19 @@ impl MainLoop {
         }
         let all_live = connections.iter().all(|c| c.state == ConnectionState::Live);
         match command {
+            Command::Sources if all_live && self.file_ops.iter().all(|(op, _)| self.finished.borrow().contains_key(op)) => {
+                let mut failed = false;
+                for (op, path) in &self.file_ops {
+                    if let Some(Err(error)) = self.finished.borrow().get(op) {
+                        eprintln!("error: {}: {error}", path.display());
+                        failed = true;
+                    }
+                }
+                for source in self.data.call(|s, _| s.sources()).ok()? {
+                    print!("{}", print::source_text(&source));
+                }
+                Some(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+            }
             Command::Connect if all_live => {
                 for c in &connections {
                     if let Some(w) = &c.welcome {

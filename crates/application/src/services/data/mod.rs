@@ -13,26 +13,28 @@ mod pipe;
 mod schema;
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use ros2studio_domain::msgdef::MessageType;
 
-use crate::broker::{Caller, Event, Interface, Service, ServiceContext, ServiceDescriptor, ServiceRef, StreamHandle};
+use crate::broker::{Caller, Event, Interface, Operation, Service, ServiceContext, ServiceDescriptor, ServiceRef, StreamHandle};
 use crate::clock::Clock;
-use crate::error::ErrorInfo;
+use crate::error::{ErrorCode, ErrorInfo};
 use crate::interfaces::connection::{ConnectionInfo, ConnectionRemoved, ConnectionService, ConnectionStateChanged, TopicLinkRequest};
 use crate::interfaces::data::{
-    DataEngine, DataError, DataSourceChanged, DataSourceState, MemoryBudgetExceeded, MemoryUsage, MessageDropped, StreamRequest,
-    StreamStatus, SubscriptionCreated, SubscriptionInfo, SubscriptionRemoved, SubscriptionStats,
+    DataEngine, DataError, DataMsg, DataSourceChanged, DataSourceState, FileOpener, FileState, MemoryBudgetExceeded, MemoryUsage,
+    MessageDropped, StreamRequest, StreamStatus, SubscriptionCreated, SubscriptionInfo, SubscriptionRemoved, SubscriptionStats,
 };
 use crate::model::{
-    ClockDomainId, DataSourceInfo, IdAllocator, MessageEnvelope, Provider, ServiceId, SourceCapability, SourceId, SourceKind, StreamId,
-    SubscriptionId, TopicLinkId,
+    Capability, ClockDomainId, DataSourceInfo, IdAllocator, MessageEnvelope, OpId, Provider, ServiceId, SourceCapability, SourceId,
+    SourceKind, StreamId, SubscriptionId, TopicLinkId,
 };
-use crate::pool::Executor;
-use crate::port::Access;
+use crate::pool::{execute_once, Executor};
+use crate::port::{Access, DataSource, SourceError};
+use crate::task::Poster;
 use pipe::{Consumer, Pipe};
 use schema::SchemaRegistry;
 
@@ -67,6 +69,73 @@ pub struct DataDeps {
     /// The decode pool (`pool::ThreadPool`).
     pub decode: Arc<dyn Executor>,
     pub limits: DataLimits,
+    /// To open File sources; without it [`DataEngine::open_file`] fails with `NoFiles`.
+    pub files: Option<FileDeps>,
+}
+
+/// What opening files needs (spec §7.2: file I/O on the file pool).
+#[derive(Clone)]
+pub struct FileDeps {
+    /// The file pool (`pool::ThreadPool`).
+    pub pool: Arc<dyn Executor>,
+    pub open: FileOpener,
+    pub post: Poster<DataMsg>,
+}
+
+/// Background results (see [`DataMsg`]).
+pub(crate) enum Msg {
+    Opened { op: Operation, result: Result<OpenedFile, ErrorInfo> },
+}
+
+/// A file opened on the file pool, not yet a source.
+pub(crate) struct OpenedFile {
+    /// Absolute, symbolic links resolved: the file that was read.
+    path: PathBuf,
+    source: Arc<dyn DataSource>,
+    /// Its type definitions, parsed: `(type, text, tree)`.
+    schemas: Vec<(String, String, Arc<MessageType>)>,
+}
+
+/// `path` made absolute and without `.` and `..`, without touching the file system.
+fn normalize(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let mut out = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn fs_read(path: &Path) -> Capability {
+    Capability::FsRead(path.to_string_lossy().into_owned())
+}
+
+/// On the file pool: opens the file at `path` as `file:<absolute path>` and parses its type
+/// definitions.
+fn open_file(open: &FileOpener, path: &Path) -> Result<OpenedFile, ErrorInfo> {
+    let absolute = std::fs::canonicalize(path).map_err(|e| {
+        ErrorInfo::from(DataError::File(match e.kind() {
+            std::io::ErrorKind::NotFound => SourceError::NotFound,
+            kind => SourceError::Io { kind },
+        }))
+    })?;
+    let id = SourceId::new(format!("file:{}", absolute.display()));
+    let source = open(&absolute, id).map_err(|e| ErrorInfo::from(DataError::File(e)))?;
+    let schemas = source
+        .channels()
+        .iter()
+        .filter_map(|c| {
+            let definition = c.definition.as_ref()?;
+            Some((c.type_name.clone(), definition.text.clone(), schema::parse(&c.type_name, definition)?))
+        })
+        .collect();
+    Ok(OpenedFile { path: absolute, source, schemas })
 }
 
 /// The descriptor to register [`DataEngineImpl`] under.
@@ -85,6 +154,10 @@ pub struct DataEngineImpl {
     ctx: Option<ServiceContext>,
     connections: Option<ServiceRef<dyn ConnectionService>>,
     sources: BTreeMap<SourceId, DataSourceState>,
+    /// The File sources among `sources`.
+    files: BTreeMap<SourceId, Arc<dyn DataSource>>,
+    /// Who opens which file: `fs.read` is checked again on the file the path led to.
+    opening: BTreeMap<OpId, Caller>,
     subscriptions: BTreeMap<SubscriptionId, Subscription>,
     ids: IdAllocator<SubscriptionId>,
     schemas: Arc<SchemaRegistry>,
@@ -160,6 +233,7 @@ fn source_state(info: &ConnectionInfo) -> DataSourceState {
         },
         online: info.state.has_session(),
         connection: Some(info.state),
+        file: None,
     }
 }
 
@@ -171,6 +245,8 @@ impl DataEngineImpl {
             ctx: None,
             connections: None,
             sources: BTreeMap::new(),
+            files: BTreeMap::new(),
+            opening: BTreeMap::new(),
             subscriptions: BTreeMap::new(),
             ids: IdAllocator::new(),
             schemas,
@@ -239,6 +315,44 @@ impl DataEngineImpl {
                 let _ = connections.call(|c, _| c.set_topic_rate(sub.link, rate));
             }
         }
+    }
+
+    /// A file finished opening: it becomes a source, unless the operation ended meanwhile,
+    /// the caller may not read the file the path led to (a link, `..`), or the file is
+    /// open already.
+    fn opened(&mut self, op: Operation, result: Result<OpenedFile, ErrorInfo>) {
+        let caller = self.opening.remove(&op.id);
+        let Some(ctx) = self.ctx.clone() else { return };
+        let opened = match result {
+            Ok(opened) => opened,
+            Err(error) => {
+                ctx.finish_op::<SourceId>(op.id, Err(error));
+                return;
+            }
+        };
+        if let Some(Err(denied)) = caller.map(|c| c.require(&fs_read(&opened.path))) {
+            ctx.finish_op::<SourceId>(op.id, Err(DataError::Broker(denied).into()));
+            return;
+        }
+        let OpenedFile { path, source, schemas } = opened;
+        let id = source.info().id.clone();
+        if self.sources.contains_key(&id) {
+            ctx.finish_op::<SourceId>(op.id, Err(DataError::AlreadyOpen(id).into()));
+            return;
+        }
+        if op.cancel.is_cancelled() {
+            return;
+        }
+        // Into the Schema Registry only now that it is a source: nothing to undo otherwise.
+        for (type_name, text, ty) in schemas {
+            self.schemas.insert(&id, &type_name, text, ty);
+        }
+        let file = FileState { path, channels: source.channels().into(), time_range: source.time_range() };
+        let state = DataSourceState { info: source.info().clone(), online: true, connection: None, file: Some(file) };
+        self.sources.insert(id.clone(), state.clone());
+        self.files.insert(id.clone(), source);
+        self.emit(DataSourceChanged { source: id.clone(), state: Some(state) });
+        ctx.finish_op(op.id, Ok(id));
     }
 
     fn find(&self, source: &SourceId, topic: &str) -> Option<SubscriptionId> {
@@ -345,6 +459,10 @@ impl Service for DataEngineImpl {
         let ids: Vec<SubscriptionId> = self.subscriptions.keys().copied().collect();
         ids.into_iter().for_each(|id| self.release(id));
         self.connections = None;
+        for id in std::mem::take(&mut self.files).into_keys() {
+            self.sources.remove(&id);
+            self.schemas.remove_source(&id);
+        }
     }
 
     fn on_event(&mut self, event: &Event) {
@@ -365,9 +483,45 @@ impl DataEngine for DataEngineImpl {
         self.sources.get(source).cloned()
     }
 
+    fn open_file(&mut self, caller: &Caller, path: PathBuf) -> Result<OpId, DataError> {
+        // Checked on the path as written (made absolute, `..` folded) and again, once
+        // opened, on the file it led to.
+        caller.require(&fs_read(&normalize(&path))).map_err(DataError::Broker)?;
+        let (Some(files), Some(ctx)) = (self.deps.files.clone(), self.ctx.as_ref()) else { return Err(DataError::NoFiles) };
+        let op = ctx.begin_op(caller, None).map_err(DataError::Broker)?;
+        self.opening.insert(op.id, caller.clone());
+        let (id, job_op) = (op.id, op);
+        execute_once(files.pool.as_ref(), move || {
+            // A reader bug only fails this operation.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open_file(&files.open, &path)))
+                .unwrap_or_else(|_| Err(ErrorInfo::new(ErrorCode::Internal, "the file could not be read")));
+            (files.post)(DataMsg(Box::new(Msg::Opened { op: job_op, result })));
+        });
+        Ok(id)
+    }
+
+    fn close_source(&mut self, source: &SourceId) -> Result<(), DataError> {
+        if self.files.remove(source).is_none() {
+            let known = self.sources.contains_key(source);
+            return Err(if known { DataError::NotAFile(source.clone()) } else { DataError::UnknownSource(source.clone()) });
+        }
+        self.remove_source(source);
+        self.emit(DataSourceChanged { source: source.clone(), state: None });
+        Ok(())
+    }
+
+    fn handle(&mut self, msg: DataMsg) {
+        match *msg.0 {
+            Msg::Opened { op, result } => self.opened(op, result),
+        }
+    }
+
     fn subscribe(&mut self, caller: &Caller, request: StreamRequest) -> Result<StreamHandle<Arc<MessageEnvelope>>, DataError> {
         if !self.sources.contains_key(&request.source) {
             return Err(DataError::UnknownSource(request.source));
+        }
+        if self.files.contains_key(&request.source) {
+            return Err(DataError::NotLive(request.source));
         }
         if request.max_rate_hz.is_some_and(|r| !(r.is_finite() && r > 0.0)) {
             return Err(DataError::InvalidRate);

@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use ros2studio_application::interfaces::data::DataSourceState;
 use ros2studio_application::model::MessageEnvelope;
 use ros2studio_application::port::GraphSnapshot;
 use ros2studio_application::services::panels::{GraphPanelService, MessageRow, ValueTree};
@@ -20,6 +21,50 @@ pub(crate) fn message_text(message: &MessageEnvelope, header: bool) -> String {
     }
     yaml(&to_json(&message.value), 0, &mut out);
     out.push_str("---\n");
+    out
+}
+
+/// Seconds with nanoseconds, as `ros2 bag info` prints them.
+fn seconds(ns: i64) -> String {
+    format!("{}{}.{:09}", if ns < 0 { "-" } else { "" }, ns.unsigned_abs() / 1_000_000_000, ns.unsigned_abs() % 1_000_000_000)
+}
+
+/// A data source: a connection with its state, or a file with its topics.
+pub(crate) fn source_text(source: &DataSourceState) -> String {
+    let mut out = String::new();
+    let info = &source.info;
+    match (&source.connection, &source.file) {
+        (_, Some(file)) => {
+            let total: Option<u64> = file.channels.iter().map(|c| c.message_count).sum();
+            let _ = write!(out, "{}: file", info.id);
+            match file.time_range {
+                // rosbag2's duration: last minus first.
+                Some(range) => {
+                    let duration = range.end_ns().saturating_sub(1).saturating_sub(range.start_ns());
+                    let _ = write!(out, ", start {}, duration {} s", seconds(range.start_ns()), seconds(duration));
+                }
+                None => out.push_str(", no messages"),
+            }
+            match total {
+                Some(n) => {
+                    let _ = writeln!(out, ", {n} messages");
+                }
+                None => out.push('\n'),
+            }
+            for c in file.channels.iter() {
+                let count = c.message_count.map_or("?".to_owned(), |n| n.to_string());
+                let decodes = if c.definition.is_some() { "" } else { " (no definition: size only)" };
+                let _ = writeln!(out, "  {} {} {count}{decodes}", c.topic, c.type_name);
+            }
+        }
+        (Some(state), None) => {
+            let robot = info.robot_id.as_ref().map(|r| format!(", robot {r}")).unwrap_or_default();
+            let _ = writeln!(out, "{}: {:?} connection, {state}{robot}", info.id, info.kind);
+        }
+        (None, None) => {
+            let _ = writeln!(out, "{}: {:?}", info.id, info.kind);
+        }
+    }
     out
 }
 

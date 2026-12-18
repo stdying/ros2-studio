@@ -1,0 +1,4 @@
+# Recordings are compared byte for byte: never convert line endings.
+*.mcap binary
+*.db3 binary
+*.zstd binary

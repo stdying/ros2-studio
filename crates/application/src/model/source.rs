@@ -52,6 +52,24 @@ pub struct DataSourceInfo {
 }
 
 impl DataSourceInfo {
+    /// A local file (spec §8.2 File Source): its own clock domain, no robot, and what files
+    /// can do.
+    pub fn file(id: SourceId) -> DataSourceInfo {
+        DataSourceInfo {
+            clock_domain: ClockDomainId::new(id.as_str()),
+            id,
+            kind: SourceKind::File,
+            robot_id: None,
+            capabilities: [
+                SourceCapability::Seek,
+                SourceCapability::PlaybackRate,
+                SourceCapability::TimeRange,
+                SourceCapability::IndexedQuery,
+            ]
+            .into(),
+        }
+    }
+
     pub fn can(&self, capability: SourceCapability) -> bool {
         self.capabilities.contains(&capability)
     }

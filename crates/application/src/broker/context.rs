@@ -30,7 +30,10 @@ pub struct Operation {
 }
 
 /// Who is calling a service method, for checks that depend on the arguments
-/// (`data.read(<topic>)`) and to start operations on the caller's behalf.
+/// (`data.read(<topic>)`) and to start operations on the caller's behalf. A service may
+/// keep it to check what an operation turns out to need once its background part is done
+/// (the file a path leads to); checks then use the caller's capabilities of that time.
+#[derive(Clone)]
 pub struct Caller {
     principal: Principal,
     entry: Weak<Entry>,

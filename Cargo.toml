@@ -15,6 +15,7 @@ members = [
     "crates/plugin-host",
     "apps/desktop-qt",
     "apps/cli",
+    "tests/compatibility",
     "xtask",
 ]
 # Plain `cargo build` / `cargo test` must work on machines without Qt, so the desktop app
@@ -29,6 +30,7 @@ default-members = [
     "crates/source-rosbag2",
     "crates/plugin-host",
     "apps/cli",
+    "tests/compatibility",
     "xtask",
 ]
 
@@ -67,6 +69,14 @@ tonic-prost-build = "0.14.9"
 prost = "0.14.6"
 prost-types = "0.14.6"
 protoc-bin-vendored = "3.3.0"
+# File sources (spec §8.2, P4-01): MCAP records (I/O and chunks are source-mcap's own),
+# chunk decompression, rosbag2 metadata and sqlite3 storage (SQLite built in).
+mcap = { version = "0.26.0", default-features = false }
+zstd = { version = "0.14.5", default-features = false }
+lz4_flex = "0.14.2"
+crc32fast = "1.5"
+yaml_serde = "0.10.7"
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 # Plugin runtime (spec §12.2, §14.4): Wasmtime pinned to the 48 LTS line.
 wasmtime = { version = "48.0.10", default-features = false }
 # WIT parser of the same line as Wasmtime 48 (used by `xtask wit`).

@@ -1,6 +1,7 @@
 //! `ros2studio:data@1`: the Data Engine's live path (spec §8.1–§8.3, §8.8, §5.3).
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,14 +10,16 @@ use ros2studio_domain::msgdef::MessageType;
 use crate::broker::{BrokerError, Caller, EventData, Interface, Service, StreamHandle};
 use crate::error::{CodedError, ErrorCode, ErrorInfo};
 use crate::interfaces::connection::{ConnectionError, ConnectionState};
-use crate::model::{DataSourceInfo, MessageEnvelope, SourceId, StreamId, SubscriptionId};
+use crate::model::{DataSourceInfo, MessageEnvelope, OpId, SourceId, StreamId, SubscriptionId, TimeRange};
+use crate::port::{ChannelInfo, DataSource, SourceError};
 
 /// The Data Engine (spec §8.1): data sources, their type definitions, and decoded topic
 /// streams.
 ///
 /// - **Data Source Manager**: one Live (loopback) or Remote source per Agent connection,
 ///   with its state and capabilities; a disconnected source stays, marked offline, with
-///   its cache.
+///   its cache. File sources (MCAP files, rosbag2 bags) next to them, as many as are
+///   opened; their type definitions go to the same Schema Registry.
 /// - **Subscriptions**: consumers of one topic of one source share a subscription; the
 ///   rate asked of the Agent is the highest any consumer asks (none: unlimited). When the
 ///   last consumer drops its [`StreamHandle`], the network stream is cancelled (at the
@@ -33,11 +36,25 @@ use crate::model::{DataSourceInfo, MessageEnvelope, SourceId, StreamId, Subscrip
 pub trait DataEngine: Service {
     fn sources(&self) -> Vec<DataSourceState>;
 
+    /// Opens a local MCAP file or rosbag2 bag as a File source (spec §8.2). The caller
+    /// needs `fs.read(<path>)`. The file is opened and indexed on the file pool; the
+    /// operation's result (`broker.operation_finished`) is the new source's [`SourceId`]
+    /// (`file:<absolute path>`), announced by `data.source_changed` just before. The same
+    /// file twice fails with `ALREADY_EXISTS`.
+    fn open_file(&mut self, caller: &Caller, path: PathBuf) -> Result<OpId, DataError>;
+
+    /// Closes a File source (Agent sources go with their connection).
+    fn close_source(&mut self, source: &SourceId) -> Result<(), DataError>;
+
+    /// A message from the service's background work (see [`DataMsg`]).
+    fn handle(&mut self, msg: DataMsg);
+
     fn source(&self, source: &SourceId) -> Option<DataSourceState>;
 
     /// Decoded messages of a topic. The caller needs `data.read(<topic>)`. The stream
     /// survives reconnects; it starts with what arrives after the call, and closes
-    /// ([`StreamHandle::is_open`]) when its source is removed.
+    /// ([`StreamHandle::is_open`]) when its source is removed. File sources have no live
+    /// stream: their messages come with playback (P4-02).
     fn subscribe(&mut self, caller: &Caller, request: StreamRequest) -> Result<StreamHandle<Arc<MessageEnvelope>>, DataError>;
 
     fn stream_status(&self, stream: StreamId) -> Option<StreamStatus>;
@@ -72,6 +89,33 @@ pub struct DataSourceState {
     pub online: bool,
     /// For Agent connections.
     pub connection: Option<ConnectionState>,
+    /// For File sources.
+    pub file: Option<FileState>,
+}
+
+/// What a File source holds (spec §8.2).
+#[derive(Clone, PartialEq, Debug)]
+pub struct FileState {
+    /// Absolute.
+    pub path: PathBuf,
+    /// Its topics, with type definitions and message counts where the file has them.
+    pub channels: Arc<[ChannelInfo]>,
+    /// The log-time span of its messages.
+    pub time_range: Option<TimeRange>,
+}
+
+/// Opens a file as a [`DataSource`] with the given ID (`source-mcap` or `source-rosbag2`,
+/// chosen by the app). Runs on the file pool.
+pub type FileOpener = Arc<dyn Fn(&std::path::Path, SourceId) -> Result<Arc<dyn DataSource>, SourceError> + Send + Sync>;
+
+/// A result of the service's background work, posted to the UI thread; the adapter
+/// passes it to [`DataEngine::handle`].
+pub struct DataMsg(pub(crate) Box<crate::services::data::Msg>);
+
+impl fmt::Debug for DataMsg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DataMsg")
+    }
 }
 
 /// What [`DataEngine::subscribe`] opens.
@@ -246,6 +290,16 @@ impl EventData for MemoryBudgetExceeded {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum DataError {
     UnknownSource(SourceId),
+    /// The operation needs a File source.
+    NotAFile(SourceId),
+    /// The operation needs an Agent source: a file's messages come with playback.
+    NotLive(SourceId),
+    /// The file is open already, as this source.
+    AlreadyOpen(SourceId),
+    /// The app gave the Data Engine no way to open files.
+    NoFiles,
+    /// The file could not be opened.
+    File(SourceError),
     /// `max_rate_hz` is not a positive number.
     InvalidRate,
     /// [`DataLimits::subscriptions`](crate::services::data::DataLimits) reached.
@@ -259,6 +313,10 @@ impl CodedError for DataError {
     fn code(&self) -> ErrorCode {
         match self {
             DataError::UnknownSource(_) => ErrorCode::NotFound,
+            DataError::NotAFile(_) | DataError::NotLive(_) => ErrorCode::FailedPrecondition,
+            DataError::AlreadyOpen(_) => ErrorCode::AlreadyExists,
+            DataError::NoFiles => ErrorCode::Unimplemented,
+            DataError::File(e) => e.code(),
             DataError::InvalidRate => ErrorCode::InvalidArgument,
             DataError::TooManySubscriptions => ErrorCode::ResourceExhausted,
             DataError::Broker(e) => e.code(),
@@ -268,7 +326,13 @@ impl CodedError for DataError {
 
     fn retryable(&self) -> bool {
         match self {
-            DataError::UnknownSource(_) | DataError::InvalidRate => false,
+            DataError::UnknownSource(_)
+            | DataError::NotAFile(_)
+            | DataError::NotLive(_)
+            | DataError::AlreadyOpen(_)
+            | DataError::NoFiles
+            | DataError::InvalidRate => false,
+            DataError::File(e) => e.retryable(),
             DataError::TooManySubscriptions => true,
             DataError::Broker(e) => e.retryable(),
             DataError::Connection(e) => e.retryable(),
@@ -280,6 +344,11 @@ impl fmt::Display for DataError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DataError::UnknownSource(id) => write!(f, "no data source `{id}`"),
+            DataError::NotAFile(id) => write!(f, "`{id}` is not a file"),
+            DataError::NotLive(id) => write!(f, "`{id}` is a file: its messages come with playback"),
+            DataError::AlreadyOpen(id) => write!(f, "the file is open already as `{id}`"),
+            DataError::NoFiles => f.write_str("this app opens no files"),
+            DataError::File(e) => write!(f, "{e}"),
             DataError::InvalidRate => f.write_str("the rate must be a positive number of messages per second"),
             DataError::TooManySubscriptions => f.write_str("too many subscriptions"),
             DataError::Broker(e) => write!(f, "{e}"),

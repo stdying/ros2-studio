@@ -46,7 +46,7 @@
 | P3-02 | GraphService 与列表服务（按帧合并） | P1-06 | 完成 |
 | P3-03 | 🔬 桌面壳、Component 库骨架与连接界面 | P3-02, P0-03 | 完成 |
 | P3-04 | Topic Panel 与 Graph Panel（M1） | P3-01, P3-03, P2-04 | 完成 |
-| P4-01 | 🔬 File Source：MCAP 与 rosbag2 | P3-01, P1-03 | 未开始 |
+| P4-01 | 🔬 File Source：MCAP 与 rosbag2 | P3-01, P1-03 | 完成 |
 | P4-02 | Timeline 与 Player | P4-01 | 未开始 |
 | P4-03 | 🔬 多数据源时间同步 | P4-02, P2-04 | 未开始 |
 | P4-04 | 🔬 Query Engine | P4-01 | 未开始 |

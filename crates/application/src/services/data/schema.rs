@@ -31,6 +31,14 @@ struct Schema {
     ty: Arc<MessageType>,
 }
 
+/// The type tree of a `.msg` definition; `None` for IDL or a definition that does not parse.
+pub(super) fn parse(type_name: &str, definition: &TypeDefinition) -> Option<Arc<MessageType>> {
+    if definition.encoding != DefinitionEncoding::Ros2Msg {
+        return None;
+    }
+    TypeRegistry::new().add_message(type_name, &definition.text).ok()
+}
+
 impl SchemaRegistry {
     pub(super) fn new(limit: usize) -> SchemaRegistry {
         SchemaRegistry { inner: Mutex::new(Schemas { entries: HashMap::new(), order: VecDeque::new(), limit: limit.max(1) }) }
@@ -52,10 +60,17 @@ impl SchemaRegistry {
             return Some(Arc::clone(&schema.ty));
         }
         // Parsed outside the lock: other subscriptions keep resolving meanwhile.
-        let ty = TypeRegistry::new().add_message(type_name, &definition.text).ok()?;
+        let ty = parse(type_name, definition)?;
+        self.insert(source, type_name, definition.text.clone(), Arc::clone(&ty));
+        Some(ty)
+    }
+
+    /// Adds a type tree parsed elsewhere (a file's definitions, parsed on the file pool).
+    pub(super) fn insert(&self, source: &SourceId, type_name: &str, text: String, ty: Arc<MessageType>) {
+        let key = (source.clone(), type_name.to_owned());
         let mut schemas = self.lock();
         let Schemas { entries, order, limit } = &mut *schemas;
-        if entries.insert(key.clone(), Schema { text: definition.text.clone(), ty: Arc::clone(&ty) }).is_none() {
+        if entries.insert(key.clone(), Schema { text, ty }).is_none() {
             order.push_back(key);
             while order.len() > *limit {
                 if let Some(oldest) = order.pop_front() {
@@ -63,7 +78,6 @@ impl SchemaRegistry {
                 }
             }
         }
-        Some(ty)
     }
 
     pub(super) fn get(&self, source: &SourceId, type_name: &str) -> Option<Arc<MessageType>> {

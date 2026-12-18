@@ -21,21 +21,25 @@ use ros2studio_application::error::{CodedError, ErrorCode};
 use ros2studio_application::interfaces::connection::{
     ConnectionError, ConnectionMsg, ConnectionRemoved, ConnectionService, ConnectionTarget, LinkFactory,
 };
-use ros2studio_application::interfaces::data::DataEngine;
+use ros2studio_application::interfaces::data::{DataEngine, DataMsg};
 use ros2studio_application::interfaces::graph::GraphService;
 use ros2studio_application::model::{ListenerId, Principal, Secret, SourceId};
 use ros2studio_application::pool::ThreadPool;
-use ros2studio_application::port::RosLink;
+use ros2studio_application::port::{DataSource, RosLink, SourceError};
 use ros2studio_application::services::connection::{self, ConnectionDeps, ConnectionServiceImpl};
-use ros2studio_application::services::data::{self, DataDeps, DataEngineImpl, DataLimits};
+use ros2studio_application::services::data::{self, DataDeps, DataEngineImpl, DataLimits, FileDeps};
 use ros2studio_application::services::graph::{self, GraphServiceImpl};
 use ros2studio_application::task::Poster;
 use ros2studio_fake_agent::{FakeAgent, FakeError, Script};
+use ros2studio_source_mcap::McapSource;
+use ros2studio_source_rosbag2::{is_bag, Rosbag2Source};
 
 use crate::native;
 
 /// Decode pool threads.
 const DECODE_THREADS: usize = 2;
+/// File pool threads (opening and indexing files).
+const FILE_THREADS: usize = 2;
 /// tokio worker threads (Agent links, fake Agents' timelines).
 const RUNTIME_THREADS: usize = 2;
 /// How long quitting waits for background tasks to stop.
@@ -45,6 +49,17 @@ const SHUTDOWN: Duration = Duration::from_secs(1);
 enum StudioMsg {
     Broker(BrokerMsg),
     Connection(ConnectionMsg),
+    Data(DataMsg),
+}
+
+/// A rosbag2 bag or an MCAP file as a data source (the File sources' assembly).
+fn open_file(path: &Path, id: SourceId) -> Result<Arc<dyn DataSource>, SourceError> {
+    let open_mcap = |path: &Path| Ok(Box::new(McapSource::open(path, id.clone())?) as Box<dyn DataSource>);
+    if is_bag(path) {
+        Ok(Arc::new(Rosbag2Source::open(path, id.clone(), &open_mcap)?))
+    } else {
+        Ok(Arc::new(McapSource::open(path, id)?))
+    }
 }
 
 thread_local! {
@@ -212,7 +227,12 @@ impl Studio {
         };
         broker.register::<dyn ConnectionService>(connection::descriptor(), Box::new(ConnectionServiceImpl::new(deps)))?;
         let decode = ThreadPool::new("decode", DECODE_THREADS).map_err(|e| StudioError::io("decode pool", &e))?;
-        let data_deps = DataDeps { clock, decode: Arc::new(decode), limits: DataLimits::default() };
+        let files = FileDeps {
+            pool: Arc::new(ThreadPool::new("file", FILE_THREADS).map_err(|e| StudioError::io("file pool", &e))?),
+            open: Arc::new(open_file),
+            post: poster(StudioMsg::Data),
+        };
+        let data_deps = DataDeps { clock, decode: Arc::new(decode), limits: DataLimits::default(), files: Some(files) };
         broker.register::<dyn DataEngine>(data::descriptor(), Box::new(DataEngineImpl::new(data_deps)))?;
         broker.register::<dyn GraphService>(graph::descriptor(), Box::new(GraphServiceImpl::new()))?;
         broker.start_all();
@@ -237,6 +257,9 @@ impl Studio {
             StudioMsg::Broker(msg) => self.broker.borrow_mut().handle(msg),
             StudioMsg::Connection(msg) => {
                 let _ = self.connections.call(|s, _| s.handle(msg));
+            }
+            StudioMsg::Data(msg) => {
+                let _ = self.data.call(|s, _| s.handle(msg));
             }
         }
     }

@@ -78,7 +78,7 @@ fn harness() -> Harness {
     let mut broker = Broker::new(clock.clone(), poster(&tx, AppMsg::Broker));
     broker.register::<dyn ConnectionService>(descriptor(), Box::new(ConnectionServiceImpl::new(deps))).unwrap();
     let decode = Arc::new(ThreadPool::new("decode", 2).unwrap());
-    let data_deps = DataDeps { clock: clock.clone(), decode, limits: DataLimits::default() };
+    let data_deps = DataDeps { clock: clock.clone(), decode, limits: DataLimits::default(), files: None };
     broker.register::<dyn DataEngine>(data::descriptor(), Box::new(DataEngineImpl::new(data_deps))).unwrap();
     broker.start_all();
     let service = broker.get(&Principal::Builtin("test".into()), &<dyn ConnectionService>::id()).unwrap();

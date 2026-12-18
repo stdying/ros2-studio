@@ -1,0 +1,20 @@
+[package]
+name = "ros2studio_compatibility"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Compatibility tests (spec §15.1): files the official ROS 2 tools wrote, read by the Studio"
+
+# The tests compare across Port crates (rosbag2 bags of MCAP files), which no Port crate
+# may do on its own (spec §4.2); this crate ships nothing.
+[dev-dependencies]
+ros2studio_application.workspace = true
+ros2studio_domain.workspace = true
+ros2studio_source_mcap.workspace = true
+ros2studio_source_rosbag2.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,68 @@
+rosbag2_bagfile_information:
+  version: 9
+  storage_identifier: mcap
+  duration:
+    nanoseconds: 2420000000
+  starting_time:
+    nanoseconds_since_epoch: 1700000000000000000
+  message_count: 44
+  topics_with_message_count:
+    - topic_metadata:
+        name: /silent
+        type: std_msgs/msg/Empty
+        serialization_format: cdr
+        offered_qos_profiles:
+          []
+        type_description_hash: ""
+      message_count: 0
+    - topic_metadata:
+        name: /tf
+        type: tf2_msgs/msg/TFMessage
+        serialization_format: cdr
+        offered_qos_profiles:
+          []
+        type_description_hash: ""
+      message_count: 13
+    - topic_metadata:
+        name: /image
+        type: sensor_msgs/msg/Image
+        serialization_format: cdr
+        offered_qos_profiles:
+          []
+        type_description_hash: ""
+      message_count: 5
+    - topic_metadata:
+        name: /chatter
+        type: std_msgs/msg/String
+        serialization_format: cdr
+        offered_qos_profiles:
+          []
+        type_description_hash: ""
+      message_count: 26
+  compression_format: ""
+  compression_mode: ""
+  relative_file_paths:
+    - mcap_0.mcap
+    - mcap_1.mcap
+    - mcap_2.mcap
+  files:
+    - path: mcap_0.mcap
+      starting_time:
+        nanoseconds_since_epoch: 1700000000000000000
+      duration:
+        nanoseconds: 1000000000
+      message_count: 36
+    - path: mcap_1.mcap
+      starting_time:
+        nanoseconds_since_epoch: 1700000001010000000
+      duration:
+        nanoseconds: 1000000000
+      message_count: 36
+    - path: mcap_2.mcap
+      starting_time:
+        nanoseconds_since_epoch: 1700000001250000000
+      duration:
+        nanoseconds: 400000000
+      message_count: 16
+  custom_data: ~
+  ros_distro: jazzy

@@ -10,6 +10,11 @@ description = "DataSource implementation: rosbag2 (MCAP storage; sqlite3 optiona
 [dependencies]
 ros2studio_application.workspace = true
 ros2studio_domain.workspace = true
+bytes.workspace = true
+serde.workspace = true
+yaml_serde.workspace = true
+rusqlite.workspace = true
+zstd.workspace = true
 
 [lints]
 workspace = true

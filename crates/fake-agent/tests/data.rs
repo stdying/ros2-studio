@@ -4,24 +4,30 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ros2studio_application::broker::OperationFinished;
 use ros2studio_application::broker::{Broker, BrokerMsg, Interface, ServiceRef, StreamHandle};
+use ros2studio_application::error::{CodedError, ErrorCode};
 use ros2studio_application::interfaces::connection::{ConnectionMsg, ConnectionService, ConnectionState, ConnectionTarget};
 use ros2studio_application::interfaces::data::{
-    DataEngine, DataError, DataSourceChanged, MemoryBudgetExceeded, MessageDropped, StreamRequest, StreamStatus, SubscriptionCreated,
-    SubscriptionRemoved,
+    DataEngine, DataError, DataMsg, DataSourceChanged, FileOpener, MemoryBudgetExceeded, MessageDropped, StreamRequest, StreamStatus,
+    SubscriptionCreated, SubscriptionRemoved,
 };
-use ros2studio_application::model::{MessageEnvelope, Principal, SourceCapability, SourceId, SourceKind};
+use ros2studio_application::model::{DataSourceInfo, MessageEnvelope, OpId, Principal, SourceCapability, SourceId, SourceKind, TimeRange};
 use ros2studio_application::pool::ThreadPool;
-use ros2studio_application::port::{LinkError, RosLink};
+use ros2studio_application::port::{
+    ChannelInfo, DataSource, DefinitionEncoding, LinkError, RosLink, SourceError, SourceRecord, TypeDefinition,
+};
 use ros2studio_application::services::connection::{self, ConnectionDeps, ConnectionServiceImpl};
-use ros2studio_application::services::data::{self, CacheLimits, DataDeps, DataEngineImpl, DataLimits};
+use ros2studio_application::services::data::{self, CacheLimits, DataDeps, DataEngineImpl, DataLimits, FileDeps};
 use ros2studio_application::task::Poster;
+use ros2studio_application::testing::temp_file;
 use ros2studio_application::testing::VirtualClock;
 use ros2studio_fake_agent::FakeAgent;
 use serde_json::json;
@@ -29,7 +35,51 @@ use serde_json::json;
 enum AppMsg {
     Broker(BrokerMsg),
     Connection(ConnectionMsg),
+    Data(DataMsg),
     Wake,
+}
+
+/// A file as the opener of the tests sees it: `bad` in it fails to open, anything else is
+/// a file of three `/chatter` messages.
+struct StubFile {
+    info: DataSourceInfo,
+    channels: Vec<ChannelInfo>,
+}
+
+impl DataSource for StubFile {
+    fn info(&self) -> &DataSourceInfo {
+        &self.info
+    }
+    fn channels(&self) -> &[ChannelInfo] {
+        &self.channels
+    }
+    fn time_range(&self) -> Option<TimeRange> {
+        TimeRange::new(100, 301)
+    }
+    fn read(
+        &self,
+        _channels: &[usize],
+        _range: TimeRange,
+    ) -> Result<Box<dyn Iterator<Item = Result<SourceRecord, SourceError>> + Send + '_>, SourceError> {
+        Ok(Box::new(std::iter::empty()))
+    }
+}
+
+fn stub_opener() -> FileOpener {
+    Arc::new(|path: &std::path::Path, id: SourceId| {
+        if std::fs::read(path).map_err(|_| SourceError::NotFound)? == b"bad" {
+            return Err(SourceError::Corrupt { offset: Some(0) });
+        }
+        let definition =
+            TypeDefinition { type_name: "std_msgs/msg/String".into(), encoding: DefinitionEncoding::Ros2Msg, text: "string data".into() };
+        let channel = ChannelInfo {
+            topic: "/chatter".into(),
+            type_name: definition.type_name.clone(),
+            definition: Some(definition),
+            message_count: Some(3),
+        };
+        Ok(Arc::new(StubFile { info: DataSourceInfo::file(id), channels: vec![channel] }) as Arc<dyn DataSource>)
+    })
 }
 
 struct Harness {
@@ -71,7 +121,8 @@ fn harness(limits: DataLimits) -> Harness {
     let mut broker = Broker::new(clock.clone(), poster(&tx, AppMsg::Broker));
     // Registered first: start order follows `depends_on`, not registration.
     let decode = Arc::new(ThreadPool::new("decode", 2).unwrap());
-    let data_deps = DataDeps { clock: clock.clone(), decode, limits };
+    let files = FileDeps { pool: Arc::new(ThreadPool::new("file", 1).unwrap()), open: stub_opener(), post: poster(&tx, AppMsg::Data) };
+    let data_deps = DataDeps { clock: clock.clone(), decode, limits, files: Some(files) };
     broker.register::<dyn DataEngine>(data::descriptor(), Box::new(DataEngineImpl::new(data_deps))).unwrap();
     broker.register::<dyn ConnectionService>(connection::descriptor(), Box::new(ConnectionServiceImpl::new(deps))).unwrap();
     broker.start_all();
@@ -148,6 +199,7 @@ impl Harness {
         match self.rx.recv_timeout(Duration::from_millis(5)) {
             Ok(AppMsg::Broker(m)) => self.broker.handle(m),
             Ok(AppMsg::Connection(m)) => self.connections.call(|s, _| s.handle(m)).unwrap(),
+            Ok(AppMsg::Data(m)) => self.data.call(|s, _| s.handle(m)).unwrap(),
             Ok(AppMsg::Wake) => on_wake(),
             Err(_) => {}
         }
@@ -215,6 +267,95 @@ fn sources_follow_their_connections() {
             "source agent:r1 None",
         ]
     );
+}
+
+/// Files open next to a live connection (spec §8.2: a workspace holds several files and
+/// connections at once): each its own source and clock domain, its type definitions in
+/// the Schema Registry, closed on request; failures and duplicates end their operation.
+#[test]
+fn files_open_next_to_live_connections() {
+    let mut h = harness(DataLimits::default());
+    h.agent("r1");
+    h.connect("r1");
+    h.pump_until("r1 live", |h| h.state("r1") == ConnectionState::Live);
+    let live = h.subscribe("r1", None, 4);
+    type Finished = Vec<(OpId, Result<SourceId, ErrorCode>)>;
+    let finished: Rc<RefCell<Finished>> = Rc::default();
+    let sink = Rc::clone(&finished);
+    h.broker.subscribe("broker.operation_finished", move |e| {
+        if let Some(f) = e.data::<OperationFinished>() {
+            sink.borrow_mut().push((f.op_id, f.value::<SourceId>().cloned().ok_or_else(|| f.error().unwrap().code)));
+        }
+    });
+    let (a, b, bad) = (temp_file("file-a", b"a"), temp_file("file-b", b"b"), temp_file("file-bad", b"bad"));
+    let missing = a.with_file_name("missing");
+    let open = |h: &Harness, path: &std::path::Path| h.data.call(|s, caller| s.open_file(caller, path.to_owned())).unwrap().unwrap();
+    let ops = [open(&h, &a), open(&h, &b), open(&h, &bad), open(&h, &missing)];
+    h.pump_until("files opened", |_| finished.borrow().len() == 4);
+    let again = open(&h, &a);
+    h.pump_until("a again", |_| finished.borrow().len() == 5);
+    let results: HashMap<OpId, Result<SourceId, ErrorCode>> = finished.borrow().iter().cloned().collect();
+    let id = |path: &std::path::Path| SourceId::new(format!("file:{}", std::fs::canonicalize(path).unwrap().display()));
+    assert_eq!(results[&ops[0]], Ok(id(&a)));
+    assert_eq!(results[&ops[1]], Ok(id(&b)));
+    assert_eq!(results[&ops[2]], Err(ErrorCode::InvalidArgument), "a damaged file");
+    assert_eq!(results[&ops[3]], Err(ErrorCode::NotFound));
+    assert_eq!(results[&again], Err(ErrorCode::AlreadyExists));
+
+    let sources = h.data.call(|s, _| s.sources()).unwrap();
+    assert_eq!(sources.len(), 3, "the connection and two files");
+    let file = h.data.call(|s, _| s.source(&id(&a))).unwrap().unwrap();
+    assert_eq!(file.info.kind, SourceKind::File);
+    assert_eq!(file.info.clock_domain.as_str(), id(&a).as_str(), "a file is a clock domain of its own");
+    assert!(file.online && file.connection.is_none() && file.info.can(SourceCapability::Seek));
+    let state = file.file.unwrap();
+    assert_eq!(state.path, std::fs::canonicalize(&a).unwrap());
+    assert_eq!((state.channels[0].topic.as_str(), state.channels[0].message_count), ("/chatter", Some(3)));
+    assert_eq!(state.time_range, TimeRange::new(100, 301));
+    // The definitions went through the Schema Registry while the file was opened.
+    assert!(h.data.call(|s, _| s.schema(&id(&b), "std_msgs/msg/String")).unwrap().is_some());
+    let request = StreamRequest { source: id(&a), topic: "/chatter".into(), max_rate_hz: None, capacity: 4, wake: Arc::clone(&h.wake) };
+    let refused = h.data.call(|s, caller| s.subscribe(caller, request)).unwrap().unwrap_err();
+    assert_eq!((refused.clone(), refused.code()), (DataError::NotLive(id(&a)), ErrorCode::FailedPrecondition));
+
+    h.take_events();
+    h.data.call(|s, _| s.close_source(&id(&a))).unwrap().unwrap();
+    assert_eq!(h.take_events(), [format!("source {} None", id(&a))]);
+    assert!(h.data.call(|s, _| s.schema(&id(&a), "std_msgs/msg/String")).unwrap().is_none());
+    assert_eq!(h.data.call(|s, _| s.close_source(&id(&a))).unwrap(), Err(DataError::UnknownSource(id(&a))));
+    assert_eq!(h.data.call(|s, _| s.close_source(&source("r1"))).unwrap(), Err(DataError::NotAFile(source("r1"))));
+    assert_eq!(h.data.call(|s, _| s.sources()).unwrap().len(), 2);
+    assert!(live.is_open(), "the live stream is not affected");
+}
+
+/// Review fix: `fs.read` holds for the file a path leads to, not only the path as written.
+#[cfg(unix)]
+#[test]
+fn opening_a_file_needs_fs_read_of_the_file_itself() {
+    use ros2studio_application::model::{Capability, PluginId};
+    let mut h = harness(DataLimits::default());
+    let finished: Rc<RefCell<HashMap<OpId, Result<SourceId, ErrorCode>>>> = Rc::default();
+    let sink = Rc::clone(&finished);
+    h.broker.subscribe("broker.operation_finished", move |e| {
+        if let Some(f) = e.data::<OperationFinished>() {
+            sink.borrow_mut().insert(f.op_id, f.value::<SourceId>().cloned().ok_or_else(|| f.error().unwrap().code));
+        }
+    });
+    let allowed = std::fs::canonicalize(temp_file("allowed", b"a").parent().unwrap()).unwrap();
+    let outside = std::fs::canonicalize(temp_file("outside", b"b")).unwrap();
+    std::os::unix::fs::symlink(&outside, allowed.join("link")).unwrap();
+    let plugin = Principal::Plugin(PluginId::new("p"));
+    h.broker.grant(plugin.clone(), vec![Capability::FsRead(format!("{}/*", allowed.display()))]);
+    let data: ServiceRef<dyn DataEngine> = h.broker.get(&plugin, &<dyn DataEngine>::id()).unwrap();
+    let open = |path: PathBuf| data.call(|s, caller| s.open_file(caller, path)).unwrap();
+    let ok = open(allowed.join("data")).unwrap();
+    let link = open(allowed.join("link")).unwrap();
+    let up = open(allowed.join("..").join(outside.file_name().unwrap()));
+    assert_eq!(up.unwrap_err().code(), ErrorCode::PermissionDenied, "`..` is folded before the check");
+    h.pump_until("both opened", |_| finished.borrow().len() == 2);
+    assert!(finished.borrow()[&ok].is_ok());
+    assert_eq!(finished.borrow()[&link], Err(ErrorCode::PermissionDenied), "the link leads outside");
+    assert_eq!(h.data.call(|s, _| s.sources()).unwrap().len(), 1);
 }
 
 #[test]

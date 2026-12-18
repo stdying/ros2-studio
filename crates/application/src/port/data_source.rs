@@ -39,7 +39,9 @@ pub trait DataSource: Send + Sync {
     /// The log-time span of the messages, if known.
     fn time_range(&self) -> Option<TimeRange>;
     /// Messages of the `channels` given (all when empty) with log time in `range`, in
-    /// log-time order. Seeking is reading from a new start.
+    /// log-time order. Seeking is reading from a new start. An `Err` item reports a part
+    /// that could not be read (a damaged chunk): it only loses that part, the messages
+    /// after it still follow.
     fn read(
         &self,
         channels: &[usize],
@@ -61,6 +63,11 @@ pub enum SourceError {
     Unsupported {
         feature: String,
     },
+    /// Reading it needs more memory than the reader's limits allow (`what` is named for
+    /// the user).
+    TooLarge {
+        what: String,
+    },
 }
 
 impl CodedError for SourceError {
@@ -71,6 +78,7 @@ impl CodedError for SourceError {
             SourceError::Io { .. } => ErrorCode::Unavailable,
             SourceError::Corrupt { .. } => ErrorCode::InvalidArgument,
             SourceError::Unsupported { .. } => ErrorCode::Unimplemented,
+            SourceError::TooLarge { .. } => ErrorCode::ResourceExhausted,
         }
     }
 
@@ -87,6 +95,7 @@ impl fmt::Display for SourceError {
             SourceError::Corrupt { offset: Some(offset) } => write!(f, "the file is damaged at byte {offset}"),
             SourceError::Corrupt { offset: None } => f.write_str("the file is damaged"),
             SourceError::Unsupported { feature } => write!(f, "unsupported: {feature}"),
+            SourceError::TooLarge { what } => write!(f, "too large to read: {what}"),
         }
     }
 }
